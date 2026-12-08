@@ -322,8 +322,8 @@ function scanLessons(cwd: string): { lessons: { file: string; state: LessonState
 		if (!fs.existsSync(file)) continue;
 		try {
 			found.push({ file, state: loadState(file) });
-		} catch {
-			// unreadable state file — skip rather than break listing
+		} catch (err) {
+			problems.push(`${path.relative(cwd, file)} is unreadable (${err instanceof Error ? err.message : err})`);
 		}
 	}
 	found.sort((a, b) => b.state.updatedAt.localeCompare(a.state.updatedAt));

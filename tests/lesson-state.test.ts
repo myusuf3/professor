@@ -403,3 +403,15 @@ describe("lesson_state — legacy flat lessons", () => {
 		expect(listing).toContain(`lessons/limits.state.json was not migrated: lessons/limits/ already exists`);
 	});
 });
+
+describe("lesson_state — unreadable state", () => {
+	it("names a state file it cannot read instead of hiding the lesson", async () => {
+		const mock = create();
+		await openLesson(mock);
+		fs.writeFileSync(path.join(dir, "lessons", "limits", "state.json"), "");
+
+		const result = await mock.tools.get("lesson_state")!.execute("id", { action: "list" }, null, null, makeCtx(dir));
+
+		expect(result.content[0].text).toContain("lessons/limits/state.json is unreadable");
+	});
+});
