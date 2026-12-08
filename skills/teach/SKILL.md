@@ -183,7 +183,7 @@ next lesson.
 
 ## Resuming a lesson
 
-When a fresh session picks up an in-progress lesson (via `/resume`, or an
+When a fresh session picks up an in-progress lesson (via `/lesson`, or an
 active lesson found in Phase 0):
 
 1. `lesson_state` (action "open") with the state file's path from "list".

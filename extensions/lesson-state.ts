@@ -570,7 +570,7 @@ export default function lessonState(pi: ExtensionAPI) {
 		description: "Flag something you don't know so the lesson covers it (/gap <what>; bare /gap lists open gaps)",
 		handler: async (args, ctx) => {
 			if (!statePath) {
-				ctx.ui.notify("No lesson open — start one with /teach or pick one up with /resume", "info");
+				ctx.ui.notify("No lesson open — start one with /teach or pick one up with /lesson", "info");
 				return;
 			}
 			const state = loadState(statePath);
