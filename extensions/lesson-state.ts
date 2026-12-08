@@ -140,6 +140,31 @@ function saveState(file: string, state: LessonState) {
 	fs.writeFileSync(file, `${JSON.stringify(state, null, "\t")}\n`, "utf8");
 }
 
+/** A dependency cycle as a path of ids (first id repeated at the end), if the plan has one. */
+function findCycle(nodes: { id: string; deps?: string[] }[]): string[] | undefined {
+	const deps = new Map(nodes.map((n) => [n.id, n.deps ?? []]));
+	const done = new Set<string>();
+	const stack: string[] = [];
+	const visit = (id: string): string[] | undefined => {
+		const onStack = stack.indexOf(id);
+		if (onStack >= 0) return [...stack.slice(onStack), id];
+		if (done.has(id)) return undefined;
+		stack.push(id);
+		for (const d of deps.get(id) ?? []) {
+			const cycle = visit(d);
+			if (cycle) return cycle;
+		}
+		stack.pop();
+		done.add(id);
+		return undefined;
+	};
+	for (const n of nodes) {
+		const cycle = visit(n.id);
+		if (cycle) return cycle;
+	}
+	return undefined;
+}
+
 /** First pending node whose prerequisites are all satisfied. */
 function nextNode(state: LessonState): LessonNode | undefined {
 	return state.nodes.find(
@@ -368,6 +393,8 @@ export default function lessonState(pi: ExtensionAPI) {
 							if (!ids.has(d)) throw new Error(`Node '${n.id}' depends on unknown node '${d}'`);
 						}
 					}
+					const cycle = findCycle(params.nodes);
+					if (cycle) throw new Error(`Plan has a dependency cycle: ${cycle.join(" → ")}`);
 					const state = loadState(statePath);
 					const old = new Map(state.nodes.map((n) => [n.id, n]));
 					state.nodes = params.nodes.map((n) => ({

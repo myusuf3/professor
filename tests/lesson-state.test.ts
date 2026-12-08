@@ -214,3 +214,26 @@ describe("lesson_state — re-committing the plan", () => {
 		expect(statuses()).toEqual({ a: "pending" });
 	});
 });
+
+describe("lesson_state — plan validation", () => {
+	it("rejects a plan whose dependencies form a cycle", async () => {
+		const mock = create();
+		await openLesson(mock);
+
+		await expect(
+			plan(mock, [
+				{ id: "a", title: "A", deps: ["c"] },
+				{ id: "b", title: "B", deps: ["a"] },
+				{ id: "c", title: "C", deps: ["b"] },
+			]),
+		).rejects.toThrow("dependency cycle: a → c → b → a");
+		expect(readState().nodes).toEqual([]);
+	});
+
+	it("rejects a node that depends on itself", async () => {
+		const mock = create();
+		await openLesson(mock);
+
+		await expect(plan(mock, [{ id: "a", title: "A", deps: ["a"] }])).rejects.toThrow("dependency cycle: a → a");
+	});
+});
