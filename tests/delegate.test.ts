@@ -42,8 +42,8 @@ function setup(piInvocation = runFakePi) {
 		model: { provider: "fake", id: "model-1", input: ["text", "image"] },
 		thinkingLevel: "low",
 	};
-	const run = (params: Record<string, unknown>, signal?: AbortSignal) =>
-		tool.execute("call-1", params, signal, undefined, ctx as never) as unknown as Promise<DelegateResult>;
+	const run = (params: Record<string, unknown>, signal?: AbortSignal, onUpdate?: (update: DelegateResult) => void) =>
+		tool.execute("call-1", params, signal, onUpdate, ctx as never) as unknown as Promise<DelegateResult>;
 	return { tool, run };
 }
 
@@ -170,6 +170,26 @@ describe("delegate", () => {
 			);
 			expect(lines.join("\n")).toContain("429 rate limited");
 		});
+	});
+
+	it("shows a parallel task as finished while the others are still running", async () => {
+		const { run } = setup();
+		const snapshots: { states: (number | null)[]; slowTurns: number }[] = [];
+		await run(
+			{
+				tasks: [
+					{ agent: "researcher", task: task({ mode: "ok" }) },
+					{ agent: "researcher", task: task({ mode: "slow", delayMs: 1000 }) },
+				],
+			},
+			undefined,
+			(update) =>
+				snapshots.push({
+					states: update.details.results.map((r) => r.exitCode),
+					slowTurns: update.details.results[1].turns,
+				}),
+		);
+		expect(snapshots).toContainEqual({ states: [0, null], slowTurns: 0 });
 	});
 
 	it("keeps a multi-byte character intact when it arrives split across output chunks", async () => {

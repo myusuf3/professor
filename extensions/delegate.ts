@@ -240,6 +240,7 @@ async function runAgent(
 		result.exitCode = outcome.code;
 		if (wasAborted) throw new Error("Subagent aborted");
 		result.error ??= describeFailure(outcome, lastStop, result.stderr);
+		onProgress();
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
