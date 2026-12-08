@@ -131,6 +131,38 @@ describe("render_svg", () => {
 	});
 });
 
+describe("render_svg errors", () => {
+	it("says no renderer is installed instead of blaming the SVG", async () => {
+		const { call } = setup();
+		await call("write_svg", { source: SVG });
+		const result = await call("render_svg");
+		const text = textOf(result);
+		expect(result.details).toMatchObject({ ok: false });
+		expect(text).toMatch(/no SVG renderer is installed/i);
+		expect(text).toMatch(/rsvg-convert[\s\S]*ImageMagick/);
+		expect(text).not.toMatch(/edit_svg/);
+	});
+
+	it("reports rsvg-convert's error rather than a fallback's", async () => {
+		const { call } = setup();
+		fakeRenderer("rsvg-convert", fails("XML parse error: line 2 column 1"));
+		fakeRenderer("magick", fails("magick: unable to read image data `diagram.svg' @ RenderRSVGImage"));
+		fakeRenderer("convert", fails("WARNING: The convert command is deprecated in IMv7"));
+		await call("write_svg", { source: SVG });
+		const text = textOf(await call("render_svg"));
+		expect(text).toContain("XML parse error: line 2 column 1");
+		expect(text).not.toMatch(/RenderRSVGImage|deprecated/);
+		expect(text).toMatch(/edit_svg/);
+	});
+
+	it("reports the first fallback that ran when rsvg-convert is missing", async () => {
+		const { call } = setup();
+		fakeRenderer("magick", fails("magick: improper image header"));
+		await call("write_svg", { source: SVG });
+		expect(textOf(await call("render_svg"))).toContain("magick: improper image header");
+	});
+});
+
 describe("the work folder", () => {
 	it("is removed, renders included, when the session shuts down", async () => {
 		const tmp = path.join(dir, "tmp");

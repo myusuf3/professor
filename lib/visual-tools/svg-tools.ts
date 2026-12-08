@@ -54,6 +54,8 @@ interface RunResult {
 	stdout: string;
 	stderr: string;
 	timedOut: boolean;
+	/** The command is not installed. */
+	missing: boolean;
 }
 
 function run(cmd: string, args: string[], cwd: string, timeoutMs: number): Promise<RunResult> {
@@ -68,28 +70,51 @@ function run(cmd: string, args: string[], cwd: string, timeoutMs: number): Promi
 		}, timeoutMs);
 		child.stdout.on("data", (d) => (stdout += d.toString()));
 		child.stderr.on("data", (d) => (stderr += d.toString()));
-		child.on("error", (err) => {
+		child.on("error", (err: NodeJS.ErrnoException) => {
 			clearTimeout(timer);
-			resolve({ code: null, stdout, stderr: stderr + String(err), timedOut });
+			resolve({ code: null, stdout, stderr: stderr + String(err), timedOut, missing: err.code === "ENOENT" });
 		});
 		child.on("close", (code) => {
 			clearTimeout(timer);
-			resolve({ code, stdout, stderr, timedOut });
+			resolve({ code, stdout, stderr, timedOut, missing: false });
 		});
 	});
 }
 
 /** rsvg-convert (crisp 2x), falling back to ImageMagick's magick, then IM6 convert. */
-async function renderToPng(svgPath: string, outPath: string): Promise<{ ok: boolean; res: RunResult }> {
+const RENDERERS: { name: string; args: (svgPath: string, outPath: string) => string[] }[] = [
+	{ name: "rsvg-convert", args: (svgPath, outPath) => ["-z", "2", svgPath, "-o", outPath] },
+	{ name: "magick", args: (svgPath, outPath) => ["-density", "192", "-background", "white", svgPath, outPath] },
+	{ name: "convert", args: (svgPath, outPath) => ["-density", "192", "-background", "white", svgPath, outPath] },
+];
+
+type RenderFailure = { kind: "no-renderer" } | { kind: "error"; renderer: string; res: RunResult };
+
+async function renderToPng(svgPath: string, outPath: string): Promise<{ ok: true } | { ok: false; failure: RenderFailure }> {
 	const cwd = path.dirname(svgPath);
-	let res = await run("rsvg-convert", ["-z", "2", svgPath, "-o", outPath], cwd, RENDER_TIMEOUT_MS);
-	if (res.code === 0 && fs.existsSync(outPath)) return { ok: true, res };
-	for (const im of ["magick", "convert"]) {
-		const alt = await run(im, ["-density", "192", "-background", "white", svgPath, outPath], cwd, RENDER_TIMEOUT_MS);
-		if (alt.code === 0 && fs.existsSync(outPath)) return { ok: true, res: alt };
-		if (alt.code !== null) res = alt;
+	let firstError: RenderFailure | undefined;
+	for (const renderer of RENDERERS) {
+		const res = await run(renderer.name, renderer.args(svgPath, outPath), cwd, RENDER_TIMEOUT_MS);
+		if (res.code === 0 && fs.existsSync(outPath)) return { ok: true };
+		// The first renderer that ran gives the precise error; the ImageMagick
+		// fallbacks usually fail on the same input with vaguer messages.
+		if (!res.missing) firstError ??= { kind: "error", renderer: renderer.name, res };
 	}
-	return { ok: false, res };
+	return { ok: false, failure: firstError ?? { kind: "no-renderer" } };
+}
+
+function renderFailureText(failure: RenderFailure): string {
+	if (failure.kind === "no-renderer") {
+		return (
+			"SVG render FAILED: no SVG renderer is installed. render_svg needs rsvg-convert (librsvg) or " +
+			"ImageMagick (magick or convert) on PATH. This says nothing about your SVG, so do not change it: " +
+			"return RESULT: NONE with this as the reason."
+		);
+	}
+	const { renderer, res } = failure;
+	const detail = (res.stderr || res.stdout || "unknown error").split("\n").slice(-30).join("\n");
+	const note = res.timedOut ? "SVG render timed out.\n\n" : "";
+	return `${note}SVG render FAILED (${renderer}) - no image produced. Fix the source with edit_svg and call render_svg again.\n\nError:\n${detail}`;
 }
 
 /**
@@ -211,17 +236,10 @@ export default function svgTools(pi: ExtensionAPI) {
 			if (!fs.existsSync(file)) throw new Error("render_svg: no source yet — call write_svg first.");
 
 			const outPath = path.join(workspace.dir(), `render-${Date.now()}.png`);
-			const { ok, res } = await renderToPng(file, outPath);
-			if (!ok) {
-				const detail = (res.stderr || res.stdout || "unknown error").split("\n").slice(-30).join("\n");
-				const note = res.timedOut ? "SVG render timed out.\n\n" : "";
+			const rendered = await renderToPng(file, outPath);
+			if (!rendered.ok) {
 				return {
-					content: [
-						{
-							type: "text" as const,
-							text: `${note}SVG render FAILED — no image produced (tried rsvg-convert, magick, convert). Fix the source with edit_svg and call render_svg again.\n\nError:\n${detail}`,
-						},
-					],
+					content: [{ type: "text" as const, text: renderFailureText(rendered.failure) }],
 					details: { ok: false },
 				};
 			}
