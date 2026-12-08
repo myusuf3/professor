@@ -283,3 +283,18 @@ describe("quiz — validation", () => {
 		).rejects.toThrow(/does not match any option/);
 	});
 });
+
+describe("quiz — rendering a call while its arguments stream in", () => {
+	function renderCall(args: Record<string, unknown>): string {
+		const component = quizTool().renderCall!(args, plainTheme, {}) as { render(width: number): readonly string[] };
+		return component.render(120).join("\n");
+	}
+
+	it("counts questions whose fields have not arrived yet", () => {
+		expect(renderCall({ questions: [{ id: "n1", label: "Curl" }, {}] })).toContain("quiz 2 questions (Curl, Q2)");
+	});
+
+	it("renders before any question has arrived", () => {
+		expect(renderCall({})).toContain("quiz 0 questions");
+	});
+});

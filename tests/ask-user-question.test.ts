@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import askUserQuestion from "../extensions/ask-user-question.ts";
-import { closeOpenDialogs, createDialogHarness, keys, settle } from "./dialog-harness.ts";
+import { closeOpenDialogs, createDialogHarness, keys, plainTheme, settle } from "./dialog-harness.ts";
 import { createMockPi } from "./helpers.ts";
 
 afterEach(closeOpenDialogs);
@@ -122,5 +122,22 @@ describe("ask_user_question — free text", () => {
 		const { ui, result } = await ask({ question: "What do you already know?" });
 		ui.submitEditor(undefined);
 		expect(await text(result)).toBe("Learner cancelled the question");
+	});
+});
+
+describe("ask_user_question — rendering a call while its arguments stream in", () => {
+	function renderCall(args: Record<string, unknown>): string {
+		const component = askTool().renderCall!(args, plainTheme, {}) as { render(width: number): readonly string[] };
+		return component.render(120).join("\n");
+	}
+
+	it("shows the question before any option has a label", () => {
+		const rendered = renderCall({ question: "What is your goal?", options: [{ label: "Read the code" }, {}] });
+		expect(rendered).toContain("ask What is your goal?");
+		expect(rendered).toContain("Options: Read the code, Other");
+	});
+
+	it("renders before the question itself has arrived", () => {
+		expect(renderCall({})).toContain("ask");
 	});
 });

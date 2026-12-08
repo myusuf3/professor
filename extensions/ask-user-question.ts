@@ -100,10 +100,12 @@ const AskParams = Type.Object({
 	),
 });
 
+/** Also renders calls whose options are still streaming in, so a label may not have arrived yet. */
 function normalizeOptions(
-	options: Array<{ label: string; value?: string; description?: string }> | undefined,
+	options: ReadonlyArray<{ label?: string; value?: string; description?: string }> | undefined,
 ): AskOption[] {
 	return (options || [])
+		.filter((option): option is { label: string; value?: string; description?: string } => typeof option.label === "string")
 		.map((option) => ({
 			label: option.label.trim(),
 			value: option.value?.trim() || option.label.trim(),
@@ -597,9 +599,7 @@ export default function askUserQuestion(pi: ExtensionAPI) {
 		},
 
 		renderCall(args, theme) {
-			const options = normalizeOptions(
-				args.options as Array<{ label: string; value?: string; description?: string }> | undefined,
-			);
+			const options = normalizeOptions(args.options);
 			let text = theme.fg("toolTitle", theme.bold("ask ")) + theme.fg("muted", String(args.question ?? ""));
 			if (args.multiSelect) text += theme.fg("dim", " [multi-select]");
 			if (options.length > 0) {
