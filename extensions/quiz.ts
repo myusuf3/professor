@@ -21,6 +21,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { customUntilAborted } from "../lib/abortable-dialog.ts";
 import { convertDollarSegments } from "../lib/math-unicode.ts";
 import { type QuizAnswer, type QuizQuestion, type QuizResult, questionForAnswer } from "../lib/quiz-result.ts";
 import { withUiLock } from "../lib/ui-lock.ts";
@@ -98,7 +99,7 @@ export default function quiz(pi: ExtensionAPI) {
 		promptSnippet: "Graded multiple-choice quiz shown interactively to the learner",
 		parameters: QuizParams,
 
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			if (ctx.mode !== "tui") {
 				return {
 					content: [{ type: "text" as const, text: "Error: quiz UI requires interactive mode" }],
@@ -160,7 +161,7 @@ export default function quiz(pi: ExtensionAPI) {
 			const totalTabs = questions.length + 1; // questions + Submit
 
 			const result = await withUiLock(() =>
-				ctx.ui.custom<QuizResult>((tui, theme, _kb, done) => {
+				customUntilAborted<QuizResult>(ctx.ui, signal, (tui, theme, _kb, done) => {
 				let currentTab = 0;
 				let optionIndex = 0;
 				let noteMode = false;

@@ -14,6 +14,9 @@ function askTool() {
 async function ask(params: Record<string, unknown>, signal?: AbortSignal) {
 	const ui = createDialogHarness();
 	const result = askTool().execute("call", params, signal, undefined, ui.ctx as never);
+	// Tests assert on the result later; observe it now so a call that fails
+	// before its dialog opens is not reported as an unhandled rejection.
+	result.catch(() => {});
 	await settle();
 	return { ui, result };
 }
@@ -67,6 +70,43 @@ describe("ask_user_question — multi-select", () => {
 		for (let i = 0; i < 4; i++) ui.press(keys.down);
 		ui.press(keys.enter);
 		expect(ui.screen()).toContain("Select at least one answer before submitting.");
+	});
+});
+
+describe("ask_user_question — aborted tool calls", () => {
+	it("closes an option dialog and fails the call when the turn is aborted", async () => {
+		const abort = new AbortController();
+		const { ui, result } = await ask({ question: "What is your goal?", options: goalOptions }, abort.signal);
+		expect(ui.isOpen()).toBe(true);
+
+		abort.abort();
+		await expect(result).rejects.toThrow(/abort/i);
+		expect(ui.isOpen()).toBe(false);
+	});
+
+	it("stops waiting on the free-text editor when the turn is aborted", async () => {
+		const abort = new AbortController();
+		const { result } = await ask({ question: "What do you already know?" }, abort.signal);
+		abort.abort();
+		await expect(result).rejects.toThrow(/abort/i);
+	});
+
+	it("fails a call that was aborted before it asked anything", async () => {
+		const abort = new AbortController();
+		abort.abort();
+		const { ui, result } = await ask({ question: "What is your goal?", options: goalOptions }, abort.signal);
+		await expect(result).rejects.toThrow(/abort/i);
+		expect(ui.opened()).toBe(0);
+	});
+
+	it("still asks the follow-up question after an aborted one", async () => {
+		const abort = new AbortController();
+		const first = await ask({ question: "First?", options: goalOptions }, abort.signal);
+		abort.abort();
+		await expect(first.result).rejects.toThrow(/abort/i);
+
+		const next = await ask({ question: "Follow-up?", options: goalOptions });
+		expect(next.ui.screen()).toContain("Follow-up?");
 	});
 });
 

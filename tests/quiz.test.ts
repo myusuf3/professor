@@ -37,6 +37,9 @@ function quizTool() {
 async function start(questions: QuestionParams[], signal?: AbortSignal) {
 	const ui = createDialogHarness();
 	const result = quizTool().execute("call", { questions }, signal, undefined, ui.ctx as never);
+	// Tests assert on the result later; observe it now so a call that fails
+	// before its dialog opens is not reported as an unhandled rejection.
+	result.catch(() => {});
 	await settle();
 	return { ui, result };
 }
@@ -237,6 +240,40 @@ function renderTranscript(result: unknown): string {
 	};
 	return component.render(120).join("\n");
 }
+
+describe("quiz — aborted tool calls", () => {
+	it("closes the dialog and fails the call when the turn is aborted", async () => {
+		const abort = new AbortController();
+		const { ui, result } = await start([question({ id: "n1" })], abort.signal);
+		expect(ui.isOpen()).toBe(true);
+
+		abort.abort();
+		await expect(result).rejects.toThrow(/abort/i);
+		expect(ui.isOpen()).toBe(false);
+	});
+
+	it("still opens the follow-up quiz after an aborted one", async () => {
+		const abort = new AbortController();
+		const first = await start([question({ id: "n1" })], abort.signal);
+		abort.abort();
+		await expect(first.result).rejects.toThrow(/abort/i);
+
+		const next = await start([question({ id: "n2", prompt: "Follow-up prompt" })]);
+		expect(next.ui.screen()).toContain("Follow-up prompt");
+	});
+
+	it("never opens a quiz that was aborted while waiting for another dialog", async () => {
+		const open = await start([question({ id: "n1" })]);
+		const abort = new AbortController();
+		const queued = await start([question({ id: "n2" })], abort.signal);
+		expect(queued.ui.opened()).toBe(0);
+
+		abort.abort();
+		open.ui.press(keys.escape);
+		await expect(queued.result).rejects.toThrow(/abort/i);
+		expect(queued.ui.opened()).toBe(0);
+	});
+});
 
 describe("quiz — validation", () => {
 	it("rejects a correctAnswer that is not one of the options", async () => {
