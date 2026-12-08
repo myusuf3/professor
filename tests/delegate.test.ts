@@ -83,6 +83,14 @@ describe("delegate", () => {
 		expect(argv.at(-1)).toMatch(/^Task: /);
 	});
 
+	it("keeps the user's skills and prompt templates out of the child's context", async () => {
+		const { run } = setup();
+		const argvFile = path.join(dir, "argv.json");
+		await run({ agent: "researcher", task: task({ mode: "ok", argvFile }) });
+		const argv: string[] = JSON.parse(fs.readFileSync(argvFile, "utf8"));
+		expect(argv).toEqual(expect.arrayContaining(["--no-skills", "--no-prompt-templates"]));
+	});
+
 	it("loads the SVG tools into the svg-artist child", async () => {
 		const { run } = setup();
 		const argvFile = path.join(dir, "argv.json");

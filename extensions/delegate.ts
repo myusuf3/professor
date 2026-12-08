@@ -149,7 +149,9 @@ async function runAgent(
 	onProgress: () => void,
 	runner: ChildRunner,
 ): Promise<void> {
-	const args = ["--mode", "json", "-p", "--no-session"];
+	// The user's skills (professor's own teach skill among them) and prompt
+	// templates would only pull a subagent away from its role prompt.
+	const args = ["--mode", "json", "-p", "--no-session", "--no-skills", "--no-prompt-templates"];
 	const model = agent.model ?? defaults.model;
 	if (model) args.push("--model", model);
 	if (!agent.model && defaults.thinkingLevel) args.push("--thinking", defaults.thinkingLevel);
