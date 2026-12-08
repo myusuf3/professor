@@ -17,6 +17,7 @@ import { type ExtensionAPI, parseFrontmatter } from "@earendil-works/pi-coding-a
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { transformMathInMarkdown } from "../lib/math-unicode.ts";
+import type { AskResultDetails } from "../lib/ask-result.ts";
 import { type QuizResult, questionForAnswer } from "../lib/quiz-result.ts";
 
 function extractText(message: { role: string; content: unknown }): string {
@@ -97,6 +98,27 @@ function formatQuizMarkdown(details: QuizResult): string {
 	return lines.join("\n");
 }
 
+function formatAskMarkdown(details: AskResultDetails): string {
+	const answers =
+		details.mode === "multi-select"
+			? details.answers.map((a) => `> - ${a.label}`)
+			: details.answers.flatMap((a) => a.label.split("\n")).map((l) => `> ${l}`);
+	return [`**Asked:** ${details.question}`, "", ...answers].join("\n");
+}
+
+/** The log entry for a tool result the learner took part in, if it has one. */
+function toolResultMarkdown(toolName: string | undefined, details: unknown): string | undefined {
+	if (toolName === "quiz") {
+		const quiz = details as QuizResult | undefined;
+		if (quiz && !quiz.cancelled && quiz.answers.length > 0) return formatQuizMarkdown(quiz);
+	}
+	if (toolName === "ask_user_question") {
+		const ask = details as AskResultDetails | undefined;
+		if (ask?.status === "answered" && ask.answers.length > 0) return formatAskMarkdown(ask);
+	}
+	return undefined;
+}
+
 export default function mdlog(pi: ExtensionAPI) {
 	let logPath: string | null = null;
 	const templates = loadTemplateShapes(fileURLToPath(new URL("../prompts", import.meta.url)));
@@ -169,10 +191,10 @@ export default function mdlog(pi: ExtensionAPI) {
 					append(text);
 					count++;
 				}
-			} else if (msg.role === "toolResult" && msg.toolName === "quiz" && !msg.isError) {
-				const details = msg.details as QuizResult | undefined;
-				if (details && !details.cancelled && details.answers.length > 0) {
-					append(formatQuizMarkdown(details));
+			} else if (msg.role === "toolResult" && !msg.isError) {
+				const markdown = toolResultMarkdown(msg.toolName, msg.details);
+				if (markdown) {
+					append(markdown);
 					count++;
 				}
 			}
@@ -200,7 +222,7 @@ export default function mdlog(pi: ExtensionAPI) {
 		name: "lesson_log",
 		label: "Lesson log",
 		description:
-			"Link a markdown file as the lesson log. All subsequent conversation and quiz results are appended to it. Use a per-lesson folder path like 'lessons/differential-forms/lesson.md' — the creation date is stamped into the file's header automatically.",
+			"Link a markdown file as the lesson log. All subsequent conversation, quiz results, and ask_user_question answers are appended to it. Use a per-lesson folder path like 'lessons/differential-forms/lesson.md' — the creation date is stamped into the file's header automatically.",
 		parameters: Type.Object({
 			path: Type.String({ description: "Markdown file path, relative to the working directory" }),
 			title: Type.Optional(Type.String({ description: "Heading written when the file is created" })),
@@ -270,9 +292,8 @@ export default function mdlog(pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_execution_end", (event) => {
-		if (!logPath || event.toolName !== "quiz" || event.isError) return;
-		const details = (event.result as { details?: QuizResult } | undefined)?.details;
-		if (!details || details.cancelled || details.answers.length === 0) return;
-		append(formatQuizMarkdown(details));
+		if (!logPath || event.isError) return;
+		const markdown = toolResultMarkdown(event.toolName, (event.result as { details?: unknown } | undefined)?.details);
+		if (markdown) append(markdown);
 	});
 }

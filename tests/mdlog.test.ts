@@ -275,3 +275,61 @@ describe("lesson_log — a write that fails", () => {
 		expect(() => mock.handlers.get("message_end")!(message("user", "hello"))).toThrow(`mdlog: failed to write ${logPath}`);
 	});
 });
+
+describe("lesson_log — ask_user_question answers", () => {
+	const askedGoal = {
+		status: "answered",
+		question: "What do you want to be able to do?",
+		mode: "single-select",
+		answers: [{ type: "option", label: "Explain why the server never sees the password", value: "explain", index: 1 }],
+	};
+
+	function asked(mock: ReturnType<typeof createLog>, details: unknown) {
+		mock.handlers.get("tool_execution_end")!({ toolName: "ask_user_question", isError: false, result: { details } });
+	}
+
+	it("logs the question and the learner's answer", async () => {
+		const mock = createLog();
+		const logPath = await linkLog(mock);
+
+		asked(mock, askedGoal);
+
+		expect(logBody(logPath)).toContain(
+			"**Asked:** What do you want to be able to do?\n\n> Explain why the server never sees the password\n",
+		);
+	});
+
+	it("lists every choice of a multi-select answer", async () => {
+		const mock = createLog();
+		const logPath = await linkLog(mock);
+
+		asked(mock, {
+			status: "answered",
+			question: "Which threats matter to you?",
+			mode: "multi-select",
+			answers: [
+				{ type: "option", label: "Server breach", value: "breach", index: 1 },
+				{ type: "other", label: "Phishing", value: "Phishing" },
+			],
+		});
+
+		expect(logBody(logPath)).toContain("**Asked:** Which threats matter to you?\n\n> - Server breach\n> - Phishing\n");
+	});
+
+	it("logs nothing for a question the learner dismissed", async () => {
+		const mock = createLog();
+		const logPath = await linkLog(mock);
+
+		asked(mock, { ...askedGoal, status: "cancelled", answers: [] });
+
+		expect(logBody(logPath)).not.toContain("**Asked:**");
+	});
+
+	it("backfills answers given before the log was linked", async () => {
+		const logPath = await linkLog(createLog(), [
+			{ type: "message", message: { role: "toolResult", toolName: "ask_user_question", isError: false, content: [], details: askedGoal } },
+		]);
+
+		expect(logBody(logPath)).toContain("> Explain why the server never sees the password");
+	});
+});
