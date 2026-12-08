@@ -435,3 +435,28 @@ describe("lesson_state — lesson folder names", () => {
 		expect(fs.existsSync(path.join(dir, "lessons", "state.json"))).toBe(false);
 	});
 });
+
+describe("lesson_state — never writes into files that aren't lessons", () => {
+	const projectJson = `{"app":"my-tool","counter":3}\n`;
+
+	async function open(params: Record<string, unknown>) {
+		return create().tools.get("lesson_state")!.execute("id", { action: "open", ...params }, null, null, makeCtx(dir));
+	}
+
+	it("refuses a log path outside lessons/<topic-slug>/", async () => {
+		fs.writeFileSync(path.join(dir, "state.json"), projectJson);
+
+		await expect(open({ topic: "Limits", goal: "G", log: "notes.md" })).rejects.toThrow("lessons/<topic-slug>/lesson.md");
+		await expect(open({ topic: "Limits", goal: "G", log: "docs/limits/lesson.md" })).rejects.toThrow(
+			"lessons/<topic-slug>/lesson.md",
+		);
+		expect(fs.readFileSync(path.join(dir, "state.json"), "utf8")).toBe(projectJson);
+	});
+
+	it("refuses to open a JSON file that isn't lesson state", async () => {
+		fs.writeFileSync(path.join(dir, "settings.json"), projectJson);
+
+		await expect(open({ path: "settings.json" })).rejects.toThrow("not a lesson state file");
+		expect(fs.readFileSync(path.join(dir, "settings.json"), "utf8")).toBe(projectJson);
+	});
+});

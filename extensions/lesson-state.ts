@@ -126,13 +126,17 @@ function loadState(file: string): LessonState {
 	} catch (err) {
 		throw new Error(`lesson_state: cannot read ${file}: ${err}`);
 	}
+	let state: LessonState;
 	try {
-		const state = JSON.parse(raw) as LessonState;
-		if (!Array.isArray(state.gaps)) state.gaps = [];
-		return state;
+		state = JSON.parse(raw) as LessonState;
 	} catch (err) {
 		throw new Error(`lesson_state: ${file} is not valid JSON: ${err}`);
 	}
+	if (typeof state !== "object" || state === null || typeof state.topic !== "string" || !Array.isArray(state.nodes)) {
+		throw new Error(`lesson_state: ${file} is not a lesson state file`);
+	}
+	if (!Array.isArray(state.gaps)) state.gaps = [];
+	return state;
 }
 
 /** Replace the state file whole: a crash or full disk mid-write leaves the previous version. */
@@ -407,7 +411,7 @@ export default function lessonState(pi: ExtensionAPI) {
 					} else if (params.log) {
 						const log = path.isAbsolute(params.log) ? params.log : path.join(ctx.cwd, params.log);
 						const folder = path.dirname(log);
-						if (path.basename(folder) === "lessons") {
+						if (path.basename(path.dirname(folder)) !== "lessons") {
 							throw new Error(
 								"Each lesson lives in its own folder — use lessons/<topic-slug>/lesson.md as the log path",
 							);
