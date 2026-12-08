@@ -29,18 +29,24 @@ import { Type } from "typebox";
 const BODY_FILE = "diagram.svg";
 const RENDER_TIMEOUT_MS = 60_000;
 
-/** Per-child-process managed source; one artist per process. */
-let workDir: string | null = null;
-
-function ensureWorkDir(): string {
-	if (!workDir) {
-		workDir = fs.mkdtempSync(path.join(os.tmpdir(), "professor-svg-"));
-	}
-	return workDir;
+/** The managed source and its renders, created on first use and removed on dispose. */
+interface Workspace {
+	dir(): string;
+	bodyPath(): string;
+	dispose(): void;
 }
 
-function bodyPath(): string {
-	return path.join(ensureWorkDir(), BODY_FILE);
+function createWorkspace(): Workspace {
+	let dir: string | null = null;
+	const ensureDir = () => (dir ??= fs.mkdtempSync(path.join(os.tmpdir(), "professor-svg-")));
+	return {
+		dir: ensureDir,
+		bodyPath: () => path.join(ensureDir(), BODY_FILE),
+		dispose() {
+			if (dir) fs.rmSync(dir, { recursive: true, force: true });
+			dir = null;
+		},
+	};
 }
 
 interface RunResult {
@@ -50,9 +56,9 @@ interface RunResult {
 	timedOut: boolean;
 }
 
-function run(cmd: string, args: string[], timeoutMs: number): Promise<RunResult> {
+function run(cmd: string, args: string[], cwd: string, timeoutMs: number): Promise<RunResult> {
 	return new Promise((resolve) => {
-		const child = spawn(cmd, args, { cwd: ensureWorkDir() });
+		const child = spawn(cmd, args, { cwd });
 		let stdout = "";
 		let stderr = "";
 		let timedOut = false;
@@ -75,10 +81,11 @@ function run(cmd: string, args: string[], timeoutMs: number): Promise<RunResult>
 
 /** rsvg-convert (crisp 2x), falling back to ImageMagick's magick, then IM6 convert. */
 async function renderToPng(svgPath: string, outPath: string): Promise<{ ok: boolean; res: RunResult }> {
-	let res = await run("rsvg-convert", ["-z", "2", svgPath, "-o", outPath], RENDER_TIMEOUT_MS);
+	const cwd = path.dirname(svgPath);
+	let res = await run("rsvg-convert", ["-z", "2", svgPath, "-o", outPath], cwd, RENDER_TIMEOUT_MS);
 	if (res.code === 0 && fs.existsSync(outPath)) return { ok: true, res };
 	for (const im of ["magick", "convert"]) {
-		const alt = await run(im, ["-density", "192", "-background", "white", svgPath, outPath], RENDER_TIMEOUT_MS);
+		const alt = await run(im, ["-density", "192", "-background", "white", svgPath, outPath], cwd, RENDER_TIMEOUT_MS);
 		if (alt.code === 0 && fs.existsSync(outPath)) return { ok: true, res: alt };
 		if (alt.code !== null) res = alt;
 	}
@@ -119,6 +126,9 @@ function snippetAround(content: string, index: number, contextLines = 3): string
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 
 export default function svgTools(pi: ExtensionAPI) {
+	const workspace = createWorkspace();
+	pi.on("session_shutdown", () => workspace.dispose());
+
 	pi.registerTool({
 		name: "write_svg",
 		label: "Write SVG",
@@ -134,7 +144,7 @@ export default function svgTools(pi: ExtensionAPI) {
 			const source = (params.source ?? "").trim();
 			if (!source) throw new Error("`write_svg` requires a non-empty `source`.");
 			if (!source.includes("<svg")) throw new Error("`write_svg`: source must be a complete <svg>…</svg> document.");
-			fs.writeFileSync(bodyPath(), source, "utf8");
+			fs.writeFileSync(workspace.bodyPath(), source, "utf8");
 			const lines = source.split("\n").length;
 			return {
 				content: [
@@ -160,7 +170,7 @@ export default function svgTools(pi: ExtensionAPI) {
 			new_text: Type.String({ description: "Replacement text for `old_text`." }),
 		}),
 		async execute(_id, params) {
-			const file = bodyPath();
+			const file = workspace.bodyPath();
 			if (!fs.existsSync(file)) throw new Error("edit_svg: no source yet — call write_svg first.");
 			const current = fs.readFileSync(file, "utf8");
 			const { updated, index } = applyEdit(current, String(params.old_text ?? ""), String(params.new_text ?? ""));
@@ -197,10 +207,10 @@ export default function svgTools(pi: ExtensionAPI) {
 			),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
-			const file = bodyPath();
+			const file = workspace.bodyPath();
 			if (!fs.existsSync(file)) throw new Error("render_svg: no source yet — call write_svg first.");
 
-			const outPath = path.join(ensureWorkDir(), `render-${Date.now()}.png`);
+			const outPath = path.join(workspace.dir(), `render-${Date.now()}.png`);
 			const { ok, res } = await renderToPng(file, outPath);
 			if (!ok) {
 				const detail = (res.stderr || res.stdout || "unknown error").split("\n").slice(-30).join("\n");

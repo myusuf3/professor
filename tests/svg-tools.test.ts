@@ -11,17 +11,23 @@ const PNG_BYTES = "fake png bytes";
 let dir: string;
 let bin: string;
 const originalPath = process.env.PATH;
+const originalTmpdir = process.env.TMPDIR;
 
 beforeEach(() => {
 	dir = fs.mkdtempSync(path.join(os.tmpdir(), "professor-svg-test-"));
 	bin = path.join(dir, "bin");
 	fs.mkdirSync(bin);
 	fs.mkdirSync(path.join(dir, "cwd"));
+	fs.mkdirSync(path.join(dir, "tmp"));
 	process.env.PATH = bin;
+	process.env.TMPDIR = path.join(dir, "tmp");
 });
 
 afterEach(() => {
 	process.env.PATH = originalPath;
+	// Assigning undefined to process.env stores the string "undefined".
+	if (originalTmpdir === undefined) delete process.env.TMPDIR;
+	else process.env.TMPDIR = originalTmpdir;
 	fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -122,5 +128,19 @@ describe("render_svg", () => {
 		const result = await call("render_svg");
 		expect(result.details).toMatchObject({ ok: false });
 		expect(textOf(result)).toMatch(/SVG render FAILED[\s\S]*XML parse error: line 2 column 1/);
+	});
+});
+
+describe("the work folder", () => {
+	it("is removed, renders included, when the session shuts down", async () => {
+		const tmp = path.join(dir, "tmp");
+		const { call, mock } = setup();
+		fakeRenderer("rsvg-convert", rsvgWritesPng);
+		await call("write_svg", { source: SVG });
+		await call("render_svg");
+		expect(fs.readdirSync(tmp)).toHaveLength(1);
+
+		await mock.handlers.get("session_shutdown")!({ type: "session_shutdown", reason: "quit" }, {});
+		expect(fs.readdirSync(tmp)).toEqual([]);
 	});
 });
