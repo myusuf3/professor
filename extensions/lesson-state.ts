@@ -95,7 +95,10 @@ const Params = Type.Object({
 				title: Type.String({ description: "Short human-readable concept name" }),
 				deps: Type.Optional(Type.Array(Type.String(), { description: "Ids of prerequisite nodes" })),
 				status: Type.Optional(
-					StringEnum(NODE_STATUSES, { description: "prior = already mastered per the probe (default: pending)" }),
+					StringEnum(NODE_STATUSES, {
+						description:
+							"prior = already mastered per the probe. Omit to keep a node's current status when re-committing (new nodes start pending).",
+					}),
 				),
 			}),
 			{ description: "plan: the full dependency-ordered node list (replaces any previous plan)" },
@@ -371,7 +374,7 @@ export default function lessonState(pi: ExtensionAPI) {
 						id: n.id,
 						title: n.title,
 						deps: n.deps ?? [],
-						status: (n.status as NodeStatus | undefined) ?? "pending",
+						status: (n.status as NodeStatus | undefined) ?? old.get(n.id)?.status ?? "pending",
 						attempts: old.get(n.id)?.attempts ?? [],
 					}));
 					saveState(statePath, state);

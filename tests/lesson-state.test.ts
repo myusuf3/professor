@@ -165,3 +165,52 @@ describe("lesson_state — plan + quiz-driven verification", () => {
 		expect(new Date(state.nodes[0].attempts[0].at).toString()).not.toBe("Invalid Date");
 	});
 });
+
+async function openLesson(mock: ReturnType<typeof create>, topic = "Limits") {
+	const tool = mock.tools.get("lesson_state")!;
+	return tool.execute("id", { action: "open", topic, goal: "Compute limits" }, null, null, makeCtx(dir));
+}
+
+async function plan(mock: ReturnType<typeof create>, nodes: Record<string, unknown>[]) {
+	return mock.tools.get("lesson_state")!.execute("id", { action: "plan", nodes }, null, null, makeCtx(dir));
+}
+
+function readState(topic = "limits") {
+	return JSON.parse(fs.readFileSync(path.join(dir, "lessons", topic, "state.json"), "utf8"));
+}
+
+function statuses(topic = "limits"): Record<string, string> {
+	return Object.fromEntries(readState(topic).nodes.map((n: { id: string; status: string }) => [n.id, n.status]));
+}
+
+describe("lesson_state — re-committing the plan", () => {
+	it("keeps the status of nodes already in the plan", async () => {
+		const mock = create();
+		await openLesson(mock);
+		await plan(mock, [
+			{ id: "known", title: "Known", status: "prior" },
+			{ id: "a", title: "A", deps: ["known"] },
+			{ id: "b", title: "B", deps: ["a"] },
+		]);
+		await mock.tools.get("lesson_state")!.execute("id", { action: "mark", node: "a", nodeStatus: "verified" }, null, null, makeCtx(dir));
+
+		await plan(mock, [
+			{ id: "known", title: "Known" },
+			{ id: "a", title: "A", deps: ["known"] },
+			{ id: "eps", title: "Epsilon-delta", deps: ["a"] },
+			{ id: "b", title: "B", deps: ["eps"] },
+		]);
+
+		expect(statuses()).toEqual({ known: "prior", a: "verified", eps: "pending", b: "pending" });
+	});
+
+	it("lets an explicit status in the new plan override the old one", async () => {
+		const mock = create();
+		await openLesson(mock);
+		await plan(mock, [{ id: "a", title: "A", status: "prior" }]);
+
+		await plan(mock, [{ id: "a", title: "A", status: "pending" }]);
+
+		expect(statuses()).toEqual({ a: "pending" });
+	});
+});
