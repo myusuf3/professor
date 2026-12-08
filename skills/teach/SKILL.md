@@ -142,7 +142,9 @@ Walk the DAG one node per turn. For each node:
    Give every question on this node the node's id as its question id —
    questions on one node share it, so never invent variants like `oprf-2`.
    The node is then marked verified automatically once every question on
-   it is answered correctly.
+   it is answered correctly; the quiz result tells you which node statuses
+   changed, and flags any question id that matched no node (those answers
+   were not recorded).
    - Correct → advance to the next node.
    - Wrong or IDK → do not repeat the same explanation louder. Diagnose from
      their selected distractor and reasoning note, re-derive the step from a

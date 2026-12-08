@@ -279,3 +279,48 @@ describe("lesson_state — a quiz miss reopens a node", () => {
 		expect(statuses()).toEqual({ known: "prior" });
 	});
 });
+
+describe("lesson_state — reports a quiz's effect to the model", () => {
+	function text(result: ReturnType<typeof quizResult>) {
+		return result?.content?.map((c) => c.text).join("\n") ?? "";
+	}
+
+	it("names the nodes whose status the quiz changed, after the quiz's own result", async () => {
+		const mock = create();
+		await openLesson(mock);
+		await plan(mock, [{ id: "a", title: "A" }, { id: "b", title: "B", status: "prior" }]);
+
+		const result = quizResult(mock, quizOn([["a", true], ["b", false]]), "Score: 1/2");
+
+		expect(result?.content?.[0].text).toBe("Score: 1/2");
+		expect(text(result)).toContain("a → verified");
+		expect(text(result)).toContain("b → pending");
+	});
+
+	it("warns about question ids that match no plan node, listing the real ones", async () => {
+		const mock = create();
+		await openLesson(mock);
+		await plan(mock, [{ id: "oprf", title: "OPRF" }, { id: "threat-model", title: "Threats" }]);
+
+		const result = quizResult(mock, quizOn([["OPRF", true], ["oprf-2", true]]));
+
+		expect(text(result)).toMatch(/OPRF, oprf-2.*not recorded/);
+		expect(text(result)).toContain("oprf, threat-model");
+		expect(statuses("limits")).toEqual({ oprf: "pending", "threat-model": "pending" });
+	});
+
+	it("says nothing about ids while probing, before a plan is committed", async () => {
+		const mock = create();
+		await openLesson(mock);
+
+		expect(quizResult(mock, quizOn([["probe-1", false]]))).toBeUndefined();
+	});
+
+	it("leaves the result alone when nothing changed", async () => {
+		const mock = create();
+		await openLesson(mock);
+		await plan(mock, [{ id: "a", title: "A", status: "prior" }]);
+
+		expect(quizResult(mock, quizOn([["a", true]]))).toBeUndefined();
+	});
+});

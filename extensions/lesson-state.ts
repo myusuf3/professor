@@ -174,23 +174,50 @@ function nextNode(state: LessonState): LessonNode | undefined {
 	);
 }
 
+interface QuizEffect {
+	/** Nodes whose status the quiz changed. */
+	changed: { id: string; status: NodeStatus }[];
+	/** Question ids that name no plan node, so their answers were not recorded. */
+	unknownIds: string[];
+	recorded: boolean;
+}
+
 /**
  * Append a quiz's answers to the attempt history of the nodes they name.
  * A node counts as known (verified or prior) only while every question on it
  * in a quiz is correct: all correct verifies a pending node, any miss sends a
- * known node back to pending. Returns whether any node was touched.
+ * known node back to pending.
  */
-function recordQuiz(state: LessonState, answers: QuizAnswer[], at: string): boolean {
-	let touched = false;
+function recordQuiz(state: LessonState, answers: QuizAnswer[], at: string): QuizEffect {
+	const effect: QuizEffect = { changed: [], unknownIds: [], recorded: false };
 	for (const node of state.nodes) {
 		const mine = answers.filter((a) => a.id === node.id);
 		if (mine.length === 0) continue;
 		for (const a of mine) node.attempts.push({ at, correct: a.correct, idk: a.idk, note: a.note });
+		const before = node.status;
 		if (!mine.every((a) => a.correct)) node.status = "pending";
 		else if (node.status === "pending") node.status = "verified";
-		touched = true;
+		if (node.status !== before) effect.changed.push({ id: node.id, status: node.status });
+		effect.recorded = true;
 	}
-	return touched;
+	const known = new Set(state.nodes.map((n) => n.id));
+	effect.unknownIds = [...new Set(answers.map((a) => a.id).filter((id) => !known.has(id)))];
+	return effect;
+}
+
+/** What the model should learn about a quiz's effect on the lesson, if anything. */
+function describeQuizEffect(state: LessonState, effect: QuizEffect): string | undefined {
+	const lines: string[] = [];
+	if (effect.changed.length > 0) {
+		lines.push(`Lesson state: ${effect.changed.map((c) => `${c.id} → ${c.status}`).join(", ")}.`);
+	}
+	if (effect.unknownIds.length > 0 && state.nodes.length > 0) {
+		lines.push(
+			`Question ids ${effect.unknownIds.join(", ")} match no plan node, so those answers were not recorded. ` +
+				`Plan node ids: ${state.nodes.map((n) => n.id).join(", ")}.`,
+		);
+	}
+	return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
 function summarize(state: LessonState): string {
@@ -544,6 +571,9 @@ export default function lessonState(pi: ExtensionAPI) {
 		} catch {
 			return;
 		}
-		if (recordQuiz(state, details.answers, new Date().toISOString())) saveState(statePath, state);
+		const effect = recordQuiz(state, details.answers, new Date().toISOString());
+		if (effect.recorded) saveState(statePath, state);
+		const note = describeQuizEffect(state, effect);
+		if (note) return { content: [...event.content, { type: "text" as const, text: note }] };
 	});
 }
