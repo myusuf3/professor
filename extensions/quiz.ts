@@ -22,36 +22,16 @@ import {
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { convertDollarSegments } from "../lib/math-unicode.ts";
+import { type QuizAnswer, type QuizQuestion, type QuizResult, questionForAnswer } from "../lib/quiz-result.ts";
 import { withUiLock } from "../lib/ui-lock.ts";
-
-interface QuizQuestion {
-	id: string;
-	label: string;
-	prompt: string;
-	options: string[];
-	correctIndices: number[]; // 1-based, sorted; singleton unless multi
-	multi: boolean;
-	explanation?: string;
-}
-
-interface QuizAnswer {
-	id: string;
-	selectedIndices: number[]; // 1-based, sorted; empty when idk
-	correct: boolean;
-	idk: boolean;
-	note?: string;
-}
-
-interface QuizResult {
-	questions: QuizQuestion[];
-	answers: QuizAnswer[];
-	cancelled: boolean;
-}
 
 const QuizParams = Type.Object({
 	questions: Type.Array(
 		Type.Object({
-			id: Type.String({ description: "Unique identifier, e.g. 'line-integral'" }),
+			id: Type.String({
+				description:
+					"The concept this question tests, e.g. 'line-integral'. In a lesson, use the plan node's id; several questions on the same node share it.",
+			}),
 			label: Type.Optional(
 				Type.String({ description: "Short tab label, e.g. 'Curl' (defaults to Q1, Q2...)" }),
 			),
@@ -187,8 +167,9 @@ export default function quiz(pi: ExtensionAPI) {
 				let cachedLines: string[] | undefined;
 				let cachedWidth = -1; // resize re-renders without invalidate — stale wider lines would crash
 				let graded: QuizResult | null = null;
-				const selections = new Map<string, number[]>(); // id → 1-based indices, or [IDK]
-				const notes = new Map<string, string>();
+				// Keyed by question position, not id: questions on one lesson node share an id.
+				const selections = new Map<number, number[]>(); // 1-based option indices, or [IDK]
+				const notes = new Map<number, string>();
 
 				const editorTheme: EditorTheme = {
 					borderColor: (s) => theme.fg("accent", s),
@@ -217,22 +198,21 @@ export default function quiz(pi: ExtensionAPI) {
 				}
 
 				function allAnswered(): boolean {
-					return questions.every((q) => selections.has(q.id));
+					return questions.every((_, i) => selections.has(i));
 				}
 
 				function submit(cancelled: boolean) {
-					const answers: QuizAnswer[] = questions
-						.filter((q) => selections.has(q.id))
-						.map((q) => {
-							const sel = selections.get(q.id)!;
-							const idk = sel[0] === IDK;
-							const selectedIndices = idk ? [] : [...sel].sort((a, b) => a - b);
-							const correct =
-								!idk &&
-								selectedIndices.length === q.correctIndices.length &&
-								selectedIndices.every((v, k) => v === q.correctIndices[k]);
-							return { id: q.id, selectedIndices, correct, idk, note: notes.get(q.id) };
-						});
+					const answers: QuizAnswer[] = questions.flatMap((q, i) => {
+						const sel = selections.get(i);
+						if (!sel) return [];
+						const idk = sel[0] === IDK;
+						const selectedIndices = idk ? [] : [...sel].sort((a, b) => a - b);
+						const correct =
+							!idk &&
+							selectedIndices.length === q.correctIndices.length &&
+							selectedIndices.every((v, k) => v === q.correctIndices[k]);
+						return [{ id: q.id, questionIndex: i, selectedIndices, correct, idk, note: notes.get(i) }];
+					});
 					const outcome: QuizResult = { questions, answers, cancelled };
 					if (cancelled) {
 						done(outcome);
@@ -248,8 +228,8 @@ export default function quiz(pi: ExtensionAPI) {
 						return;
 					}
 					// Jump to the next unanswered question, else the Submit tab
-					const next = questions.findIndex((q, i) => i > currentTab && !selections.has(q.id));
-					const wrap = questions.findIndex((q) => !selections.has(q.id));
+					const next = questions.findIndex((_, i) => i > currentTab && !selections.has(i));
+					const wrap = questions.findIndex((_, i) => !selections.has(i));
 					currentTab = next !== -1 ? next : wrap !== -1 ? wrap : questions.length;
 					optionIndex = 0;
 					refresh();
@@ -259,7 +239,7 @@ export default function quiz(pi: ExtensionAPI) {
 					const q = currentQuestion();
 					if (!q) return;
 					const isIdk = displayIndex === optionCount(q) - 1;
-					selections.set(q.id, isIdk ? [IDK] : [displayIndex + 1]);
+					selections.set(currentTab, isIdk ? [IDK] : [displayIndex + 1]);
 					advanceAfterAnswer();
 				}
 
@@ -268,10 +248,10 @@ export default function quiz(pi: ExtensionAPI) {
 					const q = currentQuestion();
 					if (!q) return;
 					const isIdk = displayIndex === optionCount(q) - 1;
-					const prev = selections.get(q.id);
+					const prev = selections.get(currentTab);
 					if (isIdk) {
-						if (prev?.[0] === IDK) selections.delete(q.id);
-						else selections.set(q.id, [IDK]);
+						if (prev?.[0] === IDK) selections.delete(currentTab);
+						else selections.set(currentTab, [IDK]);
 						refresh();
 						return;
 					}
@@ -280,17 +260,16 @@ export default function quiz(pi: ExtensionAPI) {
 					const at = current.indexOf(value);
 					if (at === -1) current.push(value);
 					else current.splice(at, 1);
-					if (current.length === 0) selections.delete(q.id);
-					else selections.set(q.id, current);
+					if (current.length === 0) selections.delete(currentTab);
+					else selections.set(currentTab, current);
 					refresh();
 				}
 
 				editor.onSubmit = (value) => {
-					const q = currentQuestion();
-					if (q) {
+					if (currentQuestion()) {
 						const trimmed = value.trim();
-						if (trimmed) notes.set(q.id, trimmed);
-						else notes.delete(q.id);
+						if (trimmed) notes.set(currentTab, trimmed);
+						else notes.delete(currentTab);
 					}
 					noteMode = false;
 					editor.setText("");
@@ -364,13 +343,13 @@ export default function quiz(pi: ExtensionAPI) {
 					}
 					if (data === "n") {
 						noteMode = true;
-						editor.setText(notes.get(q.id) ?? "");
+						editor.setText(notes.get(currentTab) ?? "");
 						refresh();
 						return;
 					}
 					if (matchesKey(data, Key.enter)) {
 						if (q.multi) {
-							if (selections.has(q.id)) advanceAfterAnswer();
+							if (selections.has(currentTab)) advanceAfterAnswer();
 						} else {
 							selectOption(optionIndex);
 						}
@@ -408,7 +387,7 @@ export default function quiz(pi: ExtensionAPI) {
 						addWrappedWithPrefix(" ", theme.fg("accent", theme.bold(`Results — ${score}/${graded.answers.length}`)));
 						lines.push("");
 						for (const a of graded.answers) {
-							const qq = questions.find((x) => x.id === a.id)!;
+							const qq = questionForAnswer(graded, a)!;
 							const opt = (i: number) => convertDollarSegments(qq.options[i - 1]);
 							const correctLabel = qq.correctIndices.map((c) => `${c}. ${opt(c)}`).join(", ");
 							const selLabel = a.selectedIndices.map((s) => `${s}. ${opt(s)}`).join(", ");
@@ -443,7 +422,7 @@ export default function quiz(pi: ExtensionAPI) {
 						const tabs: string[] = ["← "];
 						for (let i = 0; i < questions.length; i++) {
 							const isActive = i === currentTab;
-							const isAnswered = selections.has(questions[i].id);
+							const isAnswered = selections.has(i);
 							const box = isAnswered ? "■" : "□";
 							const text = ` ${box} ${questions[i].label} `;
 							const styled = isActive
@@ -467,8 +446,8 @@ export default function quiz(pi: ExtensionAPI) {
 					if (currentTab === questions.length) {
 						addWrappedWithPrefix(" ", theme.fg("accent", theme.bold("Ready to submit")));
 						lines.push("");
-						for (const question of questions) {
-							const sel = selections.get(question.id);
+						for (const [i, question] of questions.entries()) {
+							const sel = selections.get(i);
 							if (sel === undefined) continue;
 							const label =
 								sel[0] === IDK
@@ -476,7 +455,7 @@ export default function quiz(pi: ExtensionAPI) {
 									: sel
 											.map((s) => `${s}. ${convertDollarSegments(question.options[s - 1])}`)
 											.join(", ");
-							const noteMark = notes.has(question.id) ? theme.fg("dim", " ✎") : "";
+							const noteMark = notes.has(i) ? theme.fg("dim", " ✎") : "";
 							addWrappedWithPrefix(
 								" ",
 								`${theme.fg("muted", `${question.label}: `)}${theme.fg("text", label)}${noteMark}`,
@@ -487,7 +466,7 @@ export default function quiz(pi: ExtensionAPI) {
 							addWrappedWithPrefix(" ", theme.fg("success", "Press Enter to submit answers"));
 						} else {
 							const missing = questions
-								.filter((qq) => !selections.has(qq.id))
+								.filter((_, i) => !selections.has(i))
 								.map((qq) => qq.label)
 								.join(", ");
 							addWrappedWithPrefix(" ", theme.fg("warning", `Unanswered: ${missing}`));
@@ -500,7 +479,7 @@ export default function quiz(pi: ExtensionAPI) {
 							const selected = i === optionIndex;
 							const isIdkOption = i === displayOptions.length - 1;
 							const chosen = (() => {
-								const sel = selections.get(q.id);
+								const sel = selections.get(currentTab);
 								if (sel === undefined) return false;
 								return sel[0] === IDK ? isIdkOption : sel.includes(i + 1);
 							})();
@@ -509,9 +488,10 @@ export default function quiz(pi: ExtensionAPI) {
 							const color = selected ? "accent" : isIdkOption ? "muted" : "text";
 							addWrappedWithPrefix(prefix, theme.fg(color, `${marker}${i + 1}. ${displayOptions[i]}`));
 						}
-						if (notes.has(q.id)) {
+						const note = notes.get(currentTab);
+						if (note) {
 							lines.push("");
-							addWrappedWithPrefix(" ", theme.fg("dim", `✎ note: ${notes.get(q.id)}`));
+							addWrappedWithPrefix(" ", theme.fg("dim", `✎ note: ${note}`));
 						}
 						if (noteMode) {
 							lines.push("");
@@ -554,7 +534,7 @@ export default function quiz(pi: ExtensionAPI) {
 			}
 
 			const lines = result.answers.map((a) => {
-				const q = questions.find((qq) => qq.id === a.id)!;
+				const q = questionForAnswer(result, a)!;
 				const optTxt = (i: number) => `${i}. "${q.options[i - 1]}"`;
 				const correctLabel = q.correctIndices.map(optTxt).join(", ");
 				const selLabel = a.selectedIndices.map(optTxt).join(", ");
@@ -598,7 +578,7 @@ export default function quiz(pi: ExtensionAPI) {
 			}
 			if (details.cancelled) return new Text(theme.fg("warning", "Cancelled"), 0, 0);
 			const lines = details.answers.map((a) => {
-				const q = details.questions.find((qq) => qq.id === a.id)!;
+				const q = questionForAnswer(details, a)!;
 				const opt = (i: number) => convertDollarSegments(q.options[i - 1]);
 				const sel = a.selectedIndices.map((s) => `${s}. ${opt(s)}`).join(", ");
 				const corr = q.correctIndices.map((c) => `${c}. ${opt(c)}`).join(", ");

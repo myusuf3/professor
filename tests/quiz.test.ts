@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import quiz from "../extensions/quiz.ts";
-import { closeOpenDialogs, createDialogHarness, digitFor, keys, settle } from "./dialog-harness.ts";
+import { closeOpenDialogs, createDialogHarness, digitFor, keys, plainTheme, settle } from "./dialog-harness.ts";
 import { createMockPi } from "./helpers.ts";
 
 afterEach(closeOpenDialogs);
@@ -142,6 +142,101 @@ describe("quiz — several questions", () => {
 		expect(text(await result)).toBe("Learner cancelled the quiz");
 	});
 });
+
+describe("quiz — questions sharing an id (several questions on one lesson node)", () => {
+	const sharedNode = () => [
+		question({ id: "oprf", prompt: "Which attack does the blind stop?", explanation: "Why the blind exists" }),
+		question({
+			id: "oprf",
+			prompt: "Why multiply by the inverse blind?",
+			options: ["rerandomise", "hide output", "bind transcript", "cancel the blind"],
+			correctAnswer: "cancel the blind",
+			explanation: "Why unblinding works",
+		}),
+	];
+
+	it("asks the second question instead of treating it as already answered", async () => {
+		const { ui } = await start(sharedNode());
+		ui.press(digitFor(ui.screen(), "beta"));
+
+		const screen = ui.screen();
+		expect(screen).toContain("Why multiply by the inverse blind?");
+		expect(screen).not.toContain("●");
+		expect(screen).toContain("■ Q1");
+		expect(screen).toContain("□ Q2");
+	});
+
+	it("grades and reports each question against its own answer", async () => {
+		const { ui, result } = await start(sharedNode());
+		ui.press(digitFor(ui.screen(), "beta"));
+		ui.press(digitFor(ui.screen(), "cancel the blind"));
+		ui.press(keys.enter);
+
+		const results = ui.screen();
+		expect(results).toContain("Results — 1/2");
+		expect(results).toContain("Why the blind exists");
+		expect(results).toContain("Why unblinding works");
+
+		ui.press(keys.enter);
+		const out = text(await result);
+		expect(out).toContain('Q1 (oprf): WRONG — selected 2. "beta", correct was 1. "alpha"');
+		expect(out).toContain('Q2 (oprf): CORRECT — selected 4. "cancel the blind"');
+		expect(out).toContain("Score: 1/2");
+	});
+
+	it("keeps a reasoning note on the question it was written for", async () => {
+		const { ui, result } = await start(sharedNode());
+		ui.press("n");
+		ui.type("guessing");
+		ui.press(keys.enter);
+		ui.press(digitFor(ui.screen(), "alpha"));
+		expect(ui.screen()).not.toContain("guessing");
+		ui.press(digitFor(ui.screen(), "cancel the blind"), keys.enter, keys.enter);
+
+		const out = text(await result);
+		expect(out.match(/learner's reasoning: guessing/g)).toHaveLength(1);
+		expect(out).toMatch(/Q1 \(oprf\): CORRECT[^\n]*\n {2}learner's reasoning: guessing/);
+	});
+
+	it("renders each answer against its own question in the transcript", async () => {
+		const { ui, result } = await start(sharedNode());
+		ui.press(digitFor(ui.screen(), "beta"));
+		ui.press(digitFor(ui.screen(), "cancel the blind"), keys.enter, keys.enter);
+
+		const rendered = renderTranscript(await result);
+		expect(rendered).toContain("✗ Q1: 2. beta");
+		expect(rendered).toContain("✓ Q2: 4. cancel the blind");
+	});
+});
+
+describe("quiz — transcript rendering of stored results", () => {
+	it("still resolves answers by id for results stored before answers recorded their question", () => {
+		const stored = {
+			content: [{ type: "text" as const, text: "stored" }],
+			details: {
+				questions: [
+					{ id: "n1", label: "Q1", prompt: "p1", options: ["a", "b"], correctIndices: [1], multi: false },
+					{ id: "n2", label: "Q2", prompt: "p2", options: ["c", "d"], correctIndices: [2], multi: false },
+				],
+				answers: [
+					{ id: "n2", selectedIndices: [2], correct: true, idk: false },
+					{ id: "n1", selectedIndices: [2], correct: false, idk: false },
+				],
+				cancelled: false,
+			},
+		};
+		const rendered = renderTranscript(stored);
+		expect(rendered).toContain("✓ Q2: 2. d");
+		expect(rendered).toContain("✗ Q1: 2. b");
+	});
+});
+
+function renderTranscript(result: unknown): string {
+	const component = quizTool().renderResult!(result, { expanded: false, isPartial: false }, plainTheme, {}) as {
+		render(width: number): readonly string[];
+	};
+	return component.render(120).join("\n");
+}
 
 describe("quiz — validation", () => {
 	it("rejects a correctAnswer that is not one of the options", async () => {
