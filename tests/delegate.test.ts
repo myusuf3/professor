@@ -1,20 +1,12 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import delegate from "../extensions/delegate.ts";
+import { createDelegate, resolvePiInvocation } from "../extensions/delegate.ts";
 import { createMockPi } from "./helpers.ts";
 
-const fixtures = path.join(import.meta.dirname, "fixtures");
-const originalPath = process.env.PATH;
-
-beforeAll(() => {
-	process.env.PATH = `${path.join(fixtures, "bin")}${path.delimiter}${originalPath}`;
-});
-
-afterAll(() => {
-	process.env.PATH = originalPath;
-});
+const fakePi = path.join(import.meta.dirname, "fixtures", "fake-pi.mjs");
+const runFakePi = (args: string[]) => ({ command: process.execPath, args: [fakePi, ...args] });
 
 let dir: string;
 
@@ -40,9 +32,9 @@ interface DelegateResult {
 	};
 }
 
-function setup() {
+function setup(piInvocation = runFakePi) {
 	const mock = createMockPi();
-	delegate(mock.pi as never);
+	createDelegate({ piInvocation })(mock.pi as never);
 	const tool = mock.tools.get("delegate")!;
 	const ctx = {
 		cwd: dir,
@@ -124,5 +116,34 @@ describe("delegate", () => {
 	it("rejects a call with neither a single task nor a task list", async () => {
 		const { run } = setup();
 		await expect(run({})).rejects.toThrow(/Provide \{agent, task\}/);
+	});
+
+	it("says why a child could not be started", async () => {
+		const { run } = setup((args) => ({ command: path.join(dir, "no-such-pi"), args }));
+		await expect(run({ agent: "researcher", task: task({ mode: "ok" }) })).rejects.toThrow(
+			/researcher: could not start pi: .*ENOENT/,
+		);
+	});
+});
+
+describe("resolvePiInvocation", () => {
+	const args = ["--mode", "json"];
+
+	it("reruns the script the parent pi was started from", () => {
+		expect(
+			resolvePiInvocation(args, { execPath: "/usr/bin/node", script: "/opt/pi/cli.js", scriptExists: () => true }),
+		).toEqual({ command: "/usr/bin/node", args: ["/opt/pi/cli.js", ...args] });
+	});
+
+	it("reruns a standalone pi binary directly", () => {
+		expect(
+			resolvePiInvocation(args, { execPath: "/usr/local/bin/pi", script: "/$bunfs/root/pi", scriptExists: () => true }),
+		).toEqual({ command: "/usr/local/bin/pi", args });
+	});
+
+	it("falls back to pi on PATH when the parent's entry point is unknown", () => {
+		expect(resolvePiInvocation(args, { execPath: "/usr/bin/node", script: undefined, scriptExists: () => false })).toEqual(
+			{ command: "pi", args },
+		);
 	});
 });

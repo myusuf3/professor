@@ -58,10 +58,47 @@ interface TaskResult {
 	stderr: string;
 	turns: number;
 	cost: number;
+	/** Why the run failed, when the child's exit code and stderr do not say. */
+	error?: string;
 }
 
 interface DelegateDetails {
 	results: TaskResult[];
+}
+
+export interface PiInvocation {
+	command: string;
+	args: string[];
+}
+
+interface PiRuntime {
+	execPath: string;
+	script: string | undefined;
+	scriptExists: (file: string) => boolean;
+}
+
+/**
+ * The command that starts the same pi as the one running this extension, so a
+ * child never picks up a different pi (or none) from PATH. Bun-compiled pi
+ * binaries report a virtual entry script and are rerun directly.
+ */
+export function resolvePiInvocation(args: string[], runtime: PiRuntime): PiInvocation {
+	const { execPath, script } = runtime;
+	const isBunVirtualScript =
+		script !== undefined && (script.startsWith("/$bunfs/root/") || /^[A-Za-z]:[\\/]~BUN[\\/]root[\\/]/.test(script));
+	if (script && !isBunVirtualScript && runtime.scriptExists(script)) {
+		return { command: execPath, args: [script, ...args] };
+	}
+	if (!/^(node|bun)(\.exe)?$/i.test(path.basename(execPath))) return { command: execPath, args };
+	return { command: "pi", args };
+}
+
+const currentPi = (args: string[]): PiInvocation =>
+	resolvePiInvocation(args, { execPath: process.execPath, script: process.argv[1], scriptExists: fs.existsSync });
+
+export interface DelegateOptions {
+	/** Builds the command that starts a child pi; defaults to rerunning the current pi. */
+	piInvocation?: (args: string[]) => PiInvocation;
 }
 
 type AgentFrontmatter = Record<string, unknown> & {
@@ -102,6 +139,7 @@ async function runAgent(
 	signal: AbortSignal | undefined,
 	result: TaskResult,
 	onProgress: () => void,
+	piInvocation: (args: string[]) => PiInvocation,
 ): Promise<void> {
 	const args = ["--mode", "json", "-p", "--no-session"];
 	const model = agent.model ?? defaults.model;
@@ -124,7 +162,12 @@ async function runAgent(
 	let wasAborted = false;
 	try {
 		const exitCode = await new Promise<number>((resolve) => {
-			const proc = spawn("pi", args, { cwd, shell: false, stdio: ["ignore", "pipe", "pipe"] });
+			const invocation = piInvocation(args);
+			const proc = spawn(invocation.command, invocation.args, {
+				cwd,
+				shell: false,
+				stdio: ["ignore", "pipe", "pipe"],
+			});
 			let buffer = "";
 
 			const processLine = (line: string) => {
@@ -163,7 +206,10 @@ async function runAgent(
 				if (buffer.trim()) processLine(buffer);
 				resolve(code ?? 0);
 			});
-			proc.on("error", () => resolve(1));
+			proc.on("error", (err) => {
+				result.error = `could not start pi: ${err.message}`;
+				resolve(1);
+			});
 
 			if (signal) {
 				const kill = () => {
@@ -184,7 +230,18 @@ async function runAgent(
 	}
 }
 
-export default function delegate(pi: ExtensionAPI) {
+function failureReason(r: TaskResult): string {
+	return r.error ?? (r.stderr.slice(-500) || "no output");
+}
+
+export function createDelegate(options: DelegateOptions = {}) {
+	const piInvocation = options.piInvocation ?? currentPi;
+	return (pi: ExtensionAPI) => registerDelegate(pi, piInvocation);
+}
+
+export default createDelegate();
+
+function registerDelegate(pi: ExtensionAPI, piInvocation: (args: string[]) => PiInvocation) {
 	const agents = loadAgents();
 	const agentNames = agents.map((a) => a.name);
 	if (agentNames.length === 0) return;
@@ -246,7 +303,7 @@ export default function delegate(pi: ExtensionAPI) {
 				while (next < items.length) {
 					const i = next++;
 					const agent = agents.find((a) => a.name === items[i].agent)!;
-					await runAgent(agent, items[i].task, ctx.cwd, defaults, signal, results[i], emit);
+					await runAgent(agent, items[i].task, ctx.cwd, defaults, signal, results[i], emit, piInvocation);
 				}
 			});
 			await Promise.all(workers);
@@ -254,14 +311,14 @@ export default function delegate(pi: ExtensionAPI) {
 			const failed = results.filter((r) => r.exitCode !== 0);
 			if (failed.length === results.length) {
 				throw new Error(
-					`All subagents failed: ${failed.map((r) => `${r.agent}: ${r.stderr.slice(-500) || "no output"}`).join("; ")}`,
+					`All subagents failed: ${failed.map((r) => `${r.agent}: ${failureReason(r)}`).join("; ")}`,
 				);
 			}
 
 			const text = results
 				.map((r) => {
 					const header = results.length > 1 ? `## ${r.agent}: ${r.task.slice(0, 80)}\n\n` : "";
-					const body = r.exitCode === 0 ? r.output || "(no output)" : `FAILED: ${r.stderr.slice(-500)}`;
+					const body = r.exitCode === 0 ? r.output || "(no output)" : `FAILED: ${failureReason(r)}`;
 					return header + body;
 				})
 				.join("\n\n");
