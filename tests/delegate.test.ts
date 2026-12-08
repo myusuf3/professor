@@ -172,6 +172,12 @@ describe("delegate", () => {
 		});
 	});
 
+	it("keeps a multi-byte character intact when it arrives split across output chunks", async () => {
+		const { run } = setup();
+		const result = await run({ agent: "researcher", task: task({ mode: "multibyte" }) });
+		expect(result.content[0].text).toBe("∂".repeat(40000));
+	});
+
 	it("says why a child could not be started", async () => {
 		const { run } = setup((args) => ({ command: path.join(dir, "no-such-pi"), args }));
 		await expect(run({ agent: "researcher", task: task({ mode: "ok" }) })).rejects.toThrow(

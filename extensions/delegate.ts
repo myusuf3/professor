@@ -205,14 +205,16 @@ async function runAgent(
 				}
 			};
 
-			proc.stdout.on("data", (data) => {
-				buffer += data.toString();
+			proc.stdout.setEncoding("utf8");
+			proc.stderr.setEncoding("utf8");
+			proc.stdout.on("data", (data: string) => {
+				buffer += data;
 				const lines = buffer.split("\n");
 				buffer = lines.pop() || "";
 				for (const line of lines) processLine(line);
 			});
-			proc.stderr.on("data", (data) => {
-				result.stderr += data.toString();
+			proc.stderr.on("data", (data: string) => {
+				result.stderr += data;
 			});
 			proc.on("close", (code, signalName) => {
 				if (buffer.trim()) processLine(buffer);
