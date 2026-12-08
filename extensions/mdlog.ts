@@ -29,6 +29,15 @@ function extractText(message: { role: string; content: unknown }): string {
 		.join("\n");
 }
 
+/**
+ * What the learner saw of an assistant message, or "" for one that errored:
+ * pi retries those, so logging the partial text would duplicate the answer.
+ */
+function assistantText(message: { role: string; content: unknown; stopReason?: string }): string {
+	if (message.stopReason === "error") return "";
+	return extractText(message).trim();
+}
+
 /** A professor prompt template, split around its `$@` argument placeholder. */
 interface TemplateShape {
 	name: string;
@@ -136,6 +145,7 @@ export default function mdlog(pi: ExtensionAPI) {
 				toolName?: string;
 				isError?: boolean;
 				details?: unknown;
+				stopReason?: string;
 			};
 		}[]) {
 			if (entry.type !== "message" || !entry.message) continue;
@@ -147,7 +157,7 @@ export default function mdlog(pi: ExtensionAPI) {
 					count++;
 				}
 			} else if (msg.role === "assistant") {
-				const text = extractText(msg as { role: string; content: unknown }).trim();
+				const text = assistantText(msg);
 				if (text) {
 					append(text);
 					count++;
@@ -242,12 +252,12 @@ export default function mdlog(pi: ExtensionAPI) {
 
 	pi.on("message_end", (event) => {
 		if (!logPath) return;
-		const message = event.message as { role: string; content: unknown };
+		const message = event.message as { role: string; content: unknown; stopReason?: string };
 		if (message.role === "user") {
 			const text = cleanUserText(extractText(message));
 			if (text) append(text);
 		} else if (message.role === "assistant") {
-			const text = extractText(message).trim();
+			const text = assistantText(message);
 			if (text) append(text);
 		}
 	});

@@ -226,3 +226,27 @@ describe("lesson_log — /log off", () => {
 		expect(logBody(logPath)).toBe(before);
 	});
 });
+
+describe("lesson_log — failed responses", () => {
+	const failed = { stopReason: "error", errorMessage: "overloaded" };
+
+	it("skips a response that errored before pi retried it", async () => {
+		const mock = createLog();
+		const logPath = await linkLog(mock);
+
+		const end = mock.handlers.get("message_end")!;
+		end(message("assistant", "## Node 4\n\nThe blind hides", failed));
+		end(message("assistant", "## Node 4\n\nThe blind hides the password", { stopReason: "stop" }));
+
+		expect(logBody(logPath).match(/## Node 4/g)).toHaveLength(1);
+	});
+
+	it("skips it when backfilling, too", async () => {
+		const logPath = await linkLog(createLog(), [
+			message("assistant", "## Node 4\n\nThe blind hides", failed),
+			message("assistant", "## Node 4\n\nThe blind hides the password", { stopReason: "stop" }),
+		]);
+
+		expect(logBody(logPath).match(/## Node 4/g)).toHaveLength(1);
+	});
+});
