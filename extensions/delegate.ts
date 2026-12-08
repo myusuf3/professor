@@ -13,7 +13,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { StringEnum } from "@earendil-works/pi-ai";
+import { type Api, type Model, StringEnum } from "@earendil-works/pi-ai";
 import {
 	type ExtensionAPI,
 	getMarkdownTheme,
@@ -41,6 +41,10 @@ const TOOL_EXTENSIONS: Record<string, string> = {
 	edit_svg: SVG_TOOLS_PATH,
 	render_svg: SVG_TOOLS_PATH,
 };
+
+// Tools whose results are images the agent must look at. On a model without
+// image input pi replaces them with a placeholder, so the agent works blind.
+const IMAGE_RESULT_TOOLS = new Set(["render_svg"]);
 
 interface AgentConfig {
 	name: string;
@@ -299,6 +303,14 @@ function taskState(r: TaskResult): TaskState {
 	return r.exitCode === null ? "running" : "succeeded";
 }
 
+type ModelInfo = Pick<Model<Api>, "provider" | "id" | "input">;
+
+function imageInputProblem(agent: AgentConfig, model: ModelInfo | undefined): string | undefined {
+	if (!model || model.input.includes("image")) return undefined;
+	if (!agent.tools?.some((tool) => IMAGE_RESULT_TOOLS.has(tool))) return undefined;
+	return `it has to see the images its tools return, but ${model.provider}/${model.id} does not accept images. Switch to a model with image input and retry.`;
+}
+
 function failureReason(r: TaskResult): string {
 	return r.error ?? (r.stderr.slice(-500) || "no output");
 }
@@ -381,6 +393,13 @@ function registerDelegate(pi: ExtensionAPI, runner: ChildRunner) {
 				while (next < items.length) {
 					const i = next++;
 					const agent = agents.find((a) => a.name === items[i].agent)!;
+					// An agent that names its own model in frontmatter is trusted to have chosen one that fits.
+					const problem = imageInputProblem(agent, agent.model ? undefined : ctx.model);
+					if (problem) {
+						results[i].error = problem;
+						emit();
+						continue;
+					}
 					await runAgent(agent, items[i].task, ctx.cwd, defaults, signal, results[i], emit, runner);
 				}
 			});

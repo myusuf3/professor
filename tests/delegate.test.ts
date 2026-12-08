@@ -33,13 +33,13 @@ interface DelegateResult {
 	};
 }
 
-function setup(piInvocation = runFakePi) {
+function setup({ piInvocation = runFakePi, modelInput = ["text", "image"] } = {}) {
 	const mock = createMockPi();
 	createDelegate({ piInvocation, killGraceMs: 200 })(mock.pi as never);
 	const tool = mock.tools.get("delegate")!;
 	const ctx = {
 		cwd: dir,
-		model: { provider: "fake", id: "model-1", input: ["text", "image"] },
+		model: { provider: "fake", id: "model-1", input: modelInput },
 		thinkingLevel: "low",
 	};
 	const run = (params: Record<string, unknown>, signal?: AbortSignal, onUpdate?: (update: DelegateResult) => void) =>
@@ -229,8 +229,25 @@ describe("delegate", () => {
 		expect(fs.existsSync(path.dirname(promptFile))).toBe(false);
 	});
 
+	describe("with a model that cannot read images", () => {
+		it("refuses the svg-artist, which has to see its renders, without starting it", async () => {
+			const { run } = setup({ modelInput: ["text"] });
+			const argvFile = path.join(dir, "argv.json");
+			await expect(run({ agent: "svg-artist", task: task({ mode: "ok", argvFile }) })).rejects.toThrow(
+				/svg-artist: .*fake\/model-1 .*does not accept images/,
+			);
+			expect(fs.existsSync(argvFile)).toBe(false);
+		});
+
+		it("still runs the researcher", async () => {
+			const { run } = setup({ modelInput: ["text"] });
+			const result = await run({ agent: "researcher", task: task({ mode: "ok", text: "report" }) });
+			expect(result.content[0].text).toBe("report");
+		});
+	});
+
 	it("says why a child could not be started", async () => {
-		const { run } = setup((args) => ({ command: path.join(dir, "no-such-pi"), args }));
+		const { run } = setup({ piInvocation: (args) => ({ command: path.join(dir, "no-such-pi"), args }) });
 		await expect(run({ agent: "researcher", task: task({ mode: "ok" }) })).rejects.toThrow(
 			/researcher: could not start pi: .*ENOENT/,
 		);
