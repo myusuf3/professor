@@ -362,3 +362,44 @@ describe("lesson_state — a completed lesson can be picked up again", () => {
 		expect(readState().status).toBe("complete");
 	});
 });
+
+describe("lesson_state — legacy flat lessons", () => {
+	function writeLegacy(slug: string, goal: string, log: string) {
+		const lessons = path.join(dir, "lessons");
+		fs.mkdirSync(lessons, { recursive: true });
+		fs.writeFileSync(path.join(lessons, `${slug}.md`), log);
+		const state = { version: 1, topic: slug, goal, log: `lessons/${slug}.md`, status: "active", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", nodes: [], gaps: [] };
+		fs.writeFileSync(path.join(lessons, `${slug}.state.json`), JSON.stringify(state));
+	}
+
+	async function list(mock: ReturnType<typeof create>) {
+		const result = await mock.tools.get("lesson_state")!.execute("id", { action: "list" }, null, null, makeCtx(dir));
+		return result.content[0].text;
+	}
+
+	it("moves a flat lesson into its own folder", async () => {
+		writeLegacy("limits", "OLD", "# Limits (old)\n");
+
+		await list(create());
+
+		expect(readState().goal).toBe("OLD");
+		expect(fs.readFileSync(path.join(dir, "lessons", "limits", "lesson.md"), "utf8")).toBe("# Limits (old)\n");
+		expect(fs.existsSync(path.join(dir, "lessons", "limits.state.json"))).toBe(false);
+	});
+
+	it("never overwrites a lesson folder that already exists", async () => {
+		const mock = create();
+		await mock.tools
+			.get("lesson_state")!
+			.execute("id", { action: "open", topic: "Limits", goal: "NEW", log: "lessons/limits/lesson.md" }, null, null, makeCtx(dir));
+		fs.writeFileSync(path.join(dir, "lessons", "limits", "lesson.md"), "# Limits (new)\n");
+		writeLegacy("limits", "OLD", "# Limits (old)\n");
+
+		const listing = await list(mock);
+
+		expect(readState().goal).toBe("NEW");
+		expect(fs.readFileSync(path.join(dir, "lessons", "limits", "lesson.md"), "utf8")).toBe("# Limits (new)\n");
+		expect(fs.readFileSync(path.join(dir, "lessons", "limits.md"), "utf8")).toBe("# Limits (old)\n");
+		expect(listing).toContain(`lessons/limits.state.json was not migrated: lessons/limits/ already exists`);
+	});
+});

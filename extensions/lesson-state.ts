@@ -251,21 +251,28 @@ export function legacyAlt(p: string): string | null {
 /**
  * Migrate legacy flat-layout lessons into per-lesson folders:
  * lessons/<slug>.state.json (+ sibling .md log and shared lessons/assets/)
- * → lessons/<slug>/{state.json, lesson.md, assets/}. Returns the moves made.
+ * → lessons/<slug>/{state.json, lesson.md, assets/}. A legacy lesson whose
+ * folder already exists is left where it is rather than overwrite it.
  */
-export function migrateLegacyLessons(cwd: string): { from: string; to: string }[] {
+export function migrateLegacyLessons(cwd: string): { moved: { from: string; to: string }[]; skipped: string[] } {
 	const dir = path.join(cwd, "lessons");
 	let entries: string[];
 	try {
 		entries = fs.readdirSync(dir);
 	} catch {
-		return [];
+		return { moved: [], skipped: [] };
 	}
-	const moves: { from: string; to: string }[] = [];
+	const moved: { from: string; to: string }[] = [];
+	const skipped: string[] = [];
 	for (const f of entries.filter((f) => f.endsWith(".state.json"))) {
 		const from = path.join(dir, f);
 		const folder = path.join(dir, path.basename(f, ".state.json"));
 		const to = path.join(folder, "state.json");
+		if (fs.existsSync(folder)) {
+			const rel = (p: string) => path.relative(cwd, p);
+			skipped.push(`${rel(from)} was not migrated: ${rel(folder)}/ already exists`);
+			continue;
+		}
 		try {
 			const state = loadState(from);
 			fs.mkdirSync(path.join(folder, "assets"), { recursive: true });
@@ -287,7 +294,7 @@ export function migrateLegacyLessons(cwd: string): { from: string; to: string }[
 			}
 			saveState(to, state);
 			fs.rmSync(from);
-			moves.push({ from, to });
+			moved.push({ from, to });
 		} catch {
 			// unreadable/partial lesson — leave it untouched
 		}
@@ -295,17 +302,19 @@ export function migrateLegacyLessons(cwd: string): { from: string; to: string }[
 	try {
 		fs.rmdirSync(path.join(dir, "assets")); // only removes it if now empty
 	} catch {}
-	return moves;
+	return { moved, skipped };
 }
 
-function scanLessons(cwd: string): { file: string; state: LessonState }[] {
-	migrateLegacyLessons(cwd);
+/** Every lesson under lessons/, most recently updated first, plus anything the learner should know about. */
+function scanLessons(cwd: string): { lessons: { file: string; state: LessonState }[]; problems: string[] } {
+	const { skipped } = migrateLegacyLessons(cwd);
+	const problems = [...skipped];
 	const dir = path.join(cwd, "lessons");
 	let entries: fs.Dirent[];
 	try {
 		entries = fs.readdirSync(dir, { withFileTypes: true });
 	} catch {
-		return [];
+		return { lessons: [], problems };
 	}
 	const found: { file: string; state: LessonState }[] = [];
 	for (const e of entries.filter((e) => e.isDirectory())) {
@@ -317,7 +326,8 @@ function scanLessons(cwd: string): { file: string; state: LessonState }[] {
 			// unreadable state file — skip rather than break listing
 		}
 	}
-	return found.sort((a, b) => b.state.updatedAt.localeCompare(a.state.updatedAt));
+	found.sort((a, b) => b.state.updatedAt.localeCompare(a.state.updatedAt));
+	return { lessons: found, problems };
 }
 
 export default function lessonState(pi: ExtensionAPI) {
@@ -366,12 +376,13 @@ export default function lessonState(pi: ExtensionAPI) {
 
 			switch (params.action) {
 				case "list": {
-					const found = scanLessons(ctx.cwd);
+					const { lessons, problems } = scanLessons(ctx.cwd);
 					syncStatePath();
-					if (found.length === 0) return ok("No lesson state files under lessons/.");
-					const lines = found.map((f) => `${f.file}\n  ${summarize(f.state)} [${f.state.status}] updated ${f.state.updatedAt}`);
-					lines.push("Resume one with action 'open' and its path.");
-					return ok(lines.join("\n"));
+					const lines = lessons.map(
+						(f) => `${f.file}\n  ${summarize(f.state)} [${f.state.status}] updated ${f.state.updatedAt}`,
+					);
+					lines.push(lessons.length === 0 ? "No lesson state files under lessons/." : "Resume one with action 'open' and its path.");
+					return ok([...lines, ...problems].join("\n"));
 				}
 
 				case "open": {
@@ -529,13 +540,10 @@ export default function lessonState(pi: ExtensionAPI) {
 	pi.registerCommand("lessons", {
 		description: "List lessons and their progress",
 		handler: async (_args, ctx) => {
-			const found = scanLessons(ctx.cwd);
+			const { lessons, problems } = scanLessons(ctx.cwd);
 			syncStatePath();
-			if (found.length === 0) {
-				ctx.ui.notify("No lessons found under lessons/", "info");
-				return;
-			}
-			ctx.ui.notify(found.map((f) => summarize(f.state)).join("\n"), "info");
+			const lines = lessons.length === 0 ? ["No lessons found under lessons/"] : lessons.map((f) => summarize(f.state));
+			ctx.ui.notify([...lines, ...problems].join("\n"), problems.length > 0 ? "warning" : "info");
 		},
 	});
 
