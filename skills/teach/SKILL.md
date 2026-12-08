@@ -146,9 +146,10 @@ Walk the DAG one node per turn. For each node:
    - Correct → advance to the next node.
    - Wrong or IDK → do not repeat the same explanation louder. Diagnose from
      their selected distractor and reasoning note, re-derive the step from a
-     different angle, then re-quiz with a fresh question. If a supposedly
-     verified concept turns out shaky, demote it: `lesson_state` action
-     "mark" with status "pending".
+     different angle, then re-quiz with a fresh question. A quiz miss on a
+     verified or prior node sends it back to pending automatically; if a
+     concept turns out shaky some other way, demote it yourself:
+     `lesson_state` action "mark" with `nodeStatus: "pending"`.
 4. Every few nodes, show where you are in the DAG.
 
 Never teach ahead of the last verified node. If the learner asks a question,

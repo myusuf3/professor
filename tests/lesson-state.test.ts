@@ -237,3 +237,45 @@ describe("lesson_state — plan validation", () => {
 		await expect(plan(mock, [{ id: "a", title: "A", deps: ["a"] }])).rejects.toThrow("dependency cycle: a → a");
 	});
 });
+
+function quizOn(answers: [id: string, correct: boolean][]) {
+	return {
+		questions: answers.map(([id]) => ({ id })),
+		answers: answers.map(([id, correct], i) => ({ id, questionIndex: i, correct, idk: false })),
+		cancelled: false,
+	};
+}
+
+describe("lesson_state — a quiz miss reopens a node", () => {
+	it("sends a verified node back to pending", async () => {
+		const mock = create();
+		await openLesson(mock);
+		await plan(mock, [{ id: "a", title: "A" }]);
+		quizResult(mock, quizOn([["a", true]]));
+
+		quizResult(mock, quizOn([["a", true], ["a", false]]));
+
+		expect(statuses()).toEqual({ a: "pending" });
+		expect(readState().nodes[0].attempts).toHaveLength(3);
+	});
+
+	it("sends a prior node back to pending", async () => {
+		const mock = create();
+		await openLesson(mock);
+		await plan(mock, [{ id: "known", title: "Known", status: "prior" }]);
+
+		quizResult(mock, quizOn([["known", false]]));
+
+		expect(statuses()).toEqual({ known: "pending" });
+	});
+
+	it("leaves a known node alone when every answer on it is correct", async () => {
+		const mock = create();
+		await openLesson(mock);
+		await plan(mock, [{ id: "known", title: "Known", status: "prior" }]);
+
+		quizResult(mock, quizOn([["known", true]]));
+
+		expect(statuses()).toEqual({ known: "prior" });
+	});
+});

@@ -12,10 +12,10 @@
  * folders whenever they are encountered.
  *
  * Quiz results are captured automatically: answers whose question id
- * matches a plan node id are appended to that node's attempt history, and
- * a pending node is verified once every question on it in a quiz is
- * correct. Progress survives even if the model never updates state
- * explicitly.
+ * matches a plan node id are appended to that node's attempt history. A
+ * pending node is verified once every question on it in a quiz is correct,
+ * and any miss sends a verified or prior node back to pending. Progress
+ * survives even if the model never updates state explicitly.
  */
 
 import * as fs from "node:fs";
@@ -24,7 +24,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import type { QuizResult } from "../lib/quiz-result.ts";
+import type { QuizAnswer, QuizResult } from "../lib/quiz-result.ts";
 
 type NodeStatus = "prior" | "pending" | "verified";
 
@@ -172,6 +172,25 @@ function nextNode(state: LessonState): LessonNode | undefined {
 			n.status === "pending" &&
 			n.deps.every((d) => state.nodes.find((x) => x.id === d)?.status !== "pending"),
 	);
+}
+
+/**
+ * Append a quiz's answers to the attempt history of the nodes they name.
+ * A node counts as known (verified or prior) only while every question on it
+ * in a quiz is correct: all correct verifies a pending node, any miss sends a
+ * known node back to pending. Returns whether any node was touched.
+ */
+function recordQuiz(state: LessonState, answers: QuizAnswer[], at: string): boolean {
+	let touched = false;
+	for (const node of state.nodes) {
+		const mine = answers.filter((a) => a.id === node.id);
+		if (mine.length === 0) continue;
+		for (const a of mine) node.attempts.push({ at, correct: a.correct, idk: a.idk, note: a.note });
+		if (!mine.every((a) => a.correct)) node.status = "pending";
+		else if (node.status === "pending") node.status = "verified";
+		touched = true;
+	}
+	return touched;
 }
 
 function summarize(state: LessonState): string {
@@ -515,7 +534,6 @@ export default function lessonState(pi: ExtensionAPI) {
 	pi.on("session_tree", (_event, ctx) => reconstruct(ctx));
 
 	// Auto-capture quiz evidence: question id == node id → attempt history.
-	// A quiz verifies a pending node only if every question on it is correct.
 	pi.on("tool_result", (event) => {
 		if (!statePath || event.toolName !== "quiz" || event.isError) return;
 		const details = event.details as QuizResult | undefined;
@@ -526,15 +544,6 @@ export default function lessonState(pi: ExtensionAPI) {
 		} catch {
 			return;
 		}
-		const at = new Date().toISOString();
-		let touched = false;
-		for (const node of state.nodes) {
-			const answers = details.answers.filter((a) => a.id === node.id);
-			if (answers.length === 0) continue;
-			for (const a of answers) node.attempts.push({ at, correct: a.correct, idk: a.idk, note: a.note });
-			if (node.status === "pending" && answers.every((a) => a.correct)) node.status = "verified";
-			touched = true;
-		}
-		if (touched) saveState(statePath, state);
+		if (recordQuiz(state, details.answers, new Date().toISOString())) saveState(statePath, state);
 	});
 }
