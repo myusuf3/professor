@@ -58,8 +58,14 @@ interface RunResult {
 	missing: boolean;
 }
 
-function run(cmd: string, args: string[], cwd: string, timeoutMs: number): Promise<RunResult> {
-	return new Promise((resolve) => {
+function run(
+	cmd: string,
+	args: string[],
+	cwd: string,
+	timeoutMs: number,
+	signal: AbortSignal | undefined,
+): Promise<RunResult> {
+	return new Promise((resolve, reject) => {
 		const child = spawn(cmd, args, { cwd });
 		let stdout = "";
 		let stderr = "";
@@ -68,15 +74,23 @@ function run(cmd: string, args: string[], cwd: string, timeoutMs: number): Promi
 			timedOut = true;
 			child.kill("SIGKILL");
 		}, timeoutMs);
+		const abort = () => {
+			child.kill("SIGKILL");
+			reject(signal?.reason);
+		};
+		signal?.addEventListener("abort", abort, { once: true });
+		const finish = (result: RunResult) => {
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", abort);
+			resolve(result);
+		};
 		child.stdout.on("data", (d) => (stdout += d.toString()));
 		child.stderr.on("data", (d) => (stderr += d.toString()));
 		child.on("error", (err: NodeJS.ErrnoException) => {
-			clearTimeout(timer);
-			resolve({ code: null, stdout, stderr: stderr + String(err), timedOut, missing: err.code === "ENOENT" });
+			finish({ code: null, stdout, stderr: stderr + String(err), timedOut, missing: err.code === "ENOENT" });
 		});
 		child.on("close", (code) => {
-			clearTimeout(timer);
-			resolve({ code, stdout, stderr, timedOut, missing: false });
+			finish({ code, stdout, stderr, timedOut, missing: false });
 		});
 	});
 }
@@ -90,11 +104,16 @@ const RENDERERS: { name: string; args: (svgPath: string, outPath: string) => str
 
 type RenderFailure = { kind: "no-renderer" } | { kind: "error"; renderer: string; res: RunResult };
 
-async function renderToPng(svgPath: string, outPath: string): Promise<{ ok: true } | { ok: false; failure: RenderFailure }> {
+async function renderToPng(
+	svgPath: string,
+	outPath: string,
+	signal: AbortSignal | undefined,
+): Promise<{ ok: true } | { ok: false; failure: RenderFailure }> {
 	const cwd = path.dirname(svgPath);
 	let firstError: RenderFailure | undefined;
 	for (const renderer of RENDERERS) {
-		const res = await run(renderer.name, renderer.args(svgPath, outPath), cwd, RENDER_TIMEOUT_MS);
+		signal?.throwIfAborted();
+		const res = await run(renderer.name, renderer.args(svgPath, outPath), cwd, RENDER_TIMEOUT_MS, signal);
 		if (res.code === 0 && fs.existsSync(outPath)) return { ok: true };
 		// The first renderer that ran gives the precise error; the ImageMagick
 		// fallbacks usually fail on the same input with vaguer messages.
@@ -231,12 +250,12 @@ export default function svgTools(pi: ExtensionAPI) {
 				}),
 			),
 		}),
-		async execute(_id, params, _signal, _onUpdate, ctx) {
+		async execute(_id, params, signal, _onUpdate, ctx) {
 			const file = workspace.bodyPath();
 			if (!fs.existsSync(file)) throw new Error("render_svg: no source yet — call write_svg first.");
 
 			const outPath = path.join(workspace.dir(), `render-${Date.now()}.png`);
-			const rendered = await renderToPng(file, outPath);
+			const rendered = await renderToPng(file, outPath, signal);
 			if (!rendered.ok) {
 				return {
 					content: [{ type: "text" as const, text: renderFailureText(rendered.failure) }],

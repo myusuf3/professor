@@ -163,6 +163,32 @@ describe("render_svg errors", () => {
 	});
 });
 
+describe("aborting render_svg", () => {
+	it("kills the running renderer and rejects at once", async () => {
+		const { call } = setup();
+		const pidFile = path.join(dir, "renderer.pid");
+		fakeRenderer(
+			"rsvg-convert",
+			`fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 30000);`,
+		);
+		await call("write_svg", { source: SVG });
+		const controller = new AbortController();
+		const result = call("render_svg", {}, controller.signal);
+		result.catch(() => {});
+		const deadline = Date.now() + 3000;
+		while (!fs.existsSync(pidFile) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+		controller.abort();
+
+		const settled = await Promise.race([
+			result.then(() => "resolved", () => "rejected"),
+			new Promise((r) => setTimeout(() => r("hung"), 2000)),
+		]);
+		expect(settled).toBe("rejected");
+		await new Promise((r) => setTimeout(r, 100));
+		expect(() => process.kill(Number(fs.readFileSync(pidFile, "utf8")), 0)).toThrow();
+	});
+});
+
 describe("the work folder", () => {
 	it("is removed, renders included, when the session shuts down", async () => {
 		const tmp = path.join(dir, "tmp");
