@@ -160,8 +160,9 @@ async function runAgent(
 	args.push(`Task: ${task}`);
 
 	let wasAborted = false;
+	const lastStop: StopInfo = {};
 	try {
-		const exitCode = await new Promise<number>((resolve) => {
+		const outcome = await new Promise<ChildOutcome>((resolve) => {
 			const invocation = piInvocation(args);
 			const proc = spawn(invocation.command, invocation.args, {
 				cwd,
@@ -172,7 +173,16 @@ async function runAgent(
 
 			const processLine = (line: string) => {
 				if (!line.trim()) return;
-				let event: { type?: string; message?: { role?: string; content?: unknown; usage?: { cost?: { total?: number } } } };
+				let event: {
+					type?: string;
+					message?: {
+						role?: string;
+						content?: unknown;
+						usage?: { cost?: { total?: number } };
+						stopReason?: string;
+						errorMessage?: string;
+					};
+				};
 				try {
 					event = JSON.parse(line);
 				} catch {
@@ -181,6 +191,8 @@ async function runAgent(
 				if (event.type === "message_end" && event.message?.role === "assistant") {
 					result.turns++;
 					result.cost += event.message.usage?.cost?.total ?? 0;
+					lastStop.reason = event.message.stopReason;
+					lastStop.errorMessage = event.message.errorMessage;
 					const content = event.message.content;
 					if (Array.isArray(content)) {
 						const text = content
@@ -202,13 +214,13 @@ async function runAgent(
 			proc.stderr.on("data", (data) => {
 				result.stderr += data.toString();
 			});
-			proc.on("close", (code) => {
+			proc.on("close", (code, signalName) => {
 				if (buffer.trim()) processLine(buffer);
-				resolve(code ?? 0);
+				resolve({ code, signal: signalName });
 			});
 			proc.on("error", (err) => {
 				result.error = `could not start pi: ${err.message}`;
-				resolve(1);
+				resolve({ code: null, signal: null });
 			});
 
 			if (signal) {
@@ -223,15 +235,62 @@ async function runAgent(
 				else signal.addEventListener("abort", kill, { once: true });
 			}
 		});
-		result.exitCode = exitCode;
+		result.exitCode = outcome.code;
 		if (wasAborted) throw new Error("Subagent aborted");
+		result.error ??= describeFailure(outcome, lastStop, result.stderr);
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
 }
 
+interface ChildOutcome {
+	code: number | null;
+	signal: NodeJS.Signals | null;
+}
+
+/** How the child's last model reply ended. */
+interface StopInfo {
+	reason?: string;
+	errorMessage?: string;
+}
+
+/**
+ * pi's JSON mode exits 0 even when the model call failed, so the last reply's
+ * stop reason matters as much as the exit status.
+ */
+function describeFailure(outcome: ChildOutcome, stop: StopInfo, stderr: string): string | undefined {
+	if (outcome.signal) return `pi was killed by ${outcome.signal}`;
+	if (outcome.code !== 0) {
+		const tail = stderr.trim().slice(-500);
+		return `pi exited with code ${outcome.code}${tail ? `: ${tail}` : ""}`;
+	}
+	switch (stop.reason) {
+		case "error":
+			return stop.errorMessage || "the model request failed";
+		case "aborted":
+			return stop.errorMessage || "the model request was aborted";
+		case "length":
+			return "the reply was cut off at the model's output token limit";
+		default:
+			return undefined;
+	}
+}
+
+type TaskState = "running" | "succeeded" | "failed";
+
+function taskState(r: TaskResult): TaskState {
+	if (r.error !== undefined || (r.exitCode !== null && r.exitCode !== 0)) return "failed";
+	return r.exitCode === null ? "running" : "succeeded";
+}
+
 function failureReason(r: TaskResult): string {
 	return r.error ?? (r.stderr.slice(-500) || "no output");
+}
+
+function reportBody(r: TaskResult): string {
+	if (taskState(r) !== "failed") return r.output || "(no output)";
+	const partial = r.output ? `\n\nPartial output before the failure:\n${r.output}` : "";
+	return `FAILED: ${failureReason(r)}${partial}`;
 }
 
 export function createDelegate(options: DelegateOptions = {}) {
@@ -308,18 +367,19 @@ function registerDelegate(pi: ExtensionAPI, piInvocation: (args: string[]) => Pi
 			});
 			await Promise.all(workers);
 
-			const failed = results.filter((r) => r.exitCode !== 0);
+			const failed = results.filter((r) => taskState(r) === "failed");
 			if (failed.length === results.length) {
-				throw new Error(
-					`All subagents failed: ${failed.map((r) => `${r.agent}: ${failureReason(r)}`).join("; ")}`,
-				);
+				const summary = failed.map((r) => `${r.agent}: ${failureReason(r)}`).join("; ");
+				const partials = failed
+					.filter((r) => r.output)
+					.map((r) => `Partial output from ${r.agent} before the failure:\n${r.output}`);
+				throw new Error([`All subagents failed: ${summary}`, ...partials].join("\n\n"));
 			}
 
 			const text = results
 				.map((r) => {
 					const header = results.length > 1 ? `## ${r.agent}: ${r.task.slice(0, 80)}\n\n` : "";
-					const body = r.exitCode === 0 ? r.output || "(no output)" : `FAILED: ${failureReason(r)}`;
-					return header + body;
+					return header + reportBody(r);
 				})
 				.join("\n\n");
 			return {
@@ -346,15 +406,17 @@ function registerDelegate(pi: ExtensionAPI, piInvocation: (args: string[]) => Pi
 			}
 			const container = new Container();
 			for (const r of details.results) {
+				const state = taskState(r);
 				const status =
-					r.exitCode === null
+					state === "running"
 						? theme.fg("warning", "● running")
-						: r.exitCode === 0
+						: state === "succeeded"
 							? theme.fg("success", "✓")
 							: theme.fg("error", "✗");
 				container.addChild(
 					new Text(`${status} ${theme.fg("accent", r.agent)} ${theme.fg("dim", `${r.turns} turns, $${r.cost.toFixed(3)}`)}`, 0, 0),
 				);
+				if (state === "failed") container.addChild(new Text(theme.fg("error", failureReason(r)), 2, 0));
 				if (options.expanded && r.output) {
 					container.addChild(new Markdown(r.output, 2, 0, getMarkdownTheme()));
 				}

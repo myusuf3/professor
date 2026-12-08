@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createDelegate, resolvePiInvocation } from "../extensions/delegate.ts";
+import { plainTheme } from "./dialog-harness.ts";
 import { createMockPi } from "./helpers.ts";
 
 const fakePi = path.join(import.meta.dirname, "fixtures", "fake-pi.mjs");
@@ -116,6 +117,59 @@ describe("delegate", () => {
 	it("rejects a call with neither a single task nor a task list", async () => {
 		const { run } = setup();
 		await expect(run({})).rejects.toThrow(/Provide \{agent, task\}/);
+	});
+
+	describe("a child whose model call fails", () => {
+		const failingRuns = [
+			{ mode: "error-stop", reason: /429 rate limited/ },
+			{ mode: "length-stop", reason: /output token limit/ },
+			{ mode: "aborted-stop", reason: /aborted/ },
+			{ mode: "self-kill", reason: /killed by SIGKILL/ },
+		];
+
+		for (const { mode, reason } of failingRuns) {
+			it(`fails the call when the only task fails (${mode})`, async () => {
+				const { run } = setup();
+				await expect(run({ agent: "researcher", task: task({ mode }) })).rejects.toThrow(reason);
+			});
+
+			it(`marks the task failed and keeps its partial output (${mode})`, async () => {
+				const { run } = setup();
+				const result = await run({
+					tasks: [
+						{ agent: "researcher", task: task({ mode: "ok", text: "good report" }) },
+						{ agent: "researcher", task: task({ mode }) },
+					],
+				});
+				const [, failed] = result.content[0].text.split(/^## /m).slice(1);
+				expect(failed).toMatch(/FAILED/);
+				expect(failed).toMatch(reason);
+				expect(failed).toMatch(/Partial output before the failure:\n\S/);
+			});
+		}
+
+		it("reports the final reply when an earlier attempt failed and pi retried", async () => {
+			const { run } = setup();
+			const result = await run({ agent: "researcher", task: task({ mode: "retried", text: "final report" }) });
+			expect(result.content[0].text).toBe("final report");
+		});
+
+		it("shows the task as failed with its reason", async () => {
+			const { run, tool } = setup();
+			const result = await run({
+				tasks: [
+					{ agent: "researcher", task: task({ mode: "ok" }) },
+					{ agent: "researcher", task: task({ mode: "error-stop" }) },
+				],
+			});
+			const lines = (
+				tool.renderResult!(result, { expanded: false }, plainTheme) as { render(width: number): string[] }
+			).render(80);
+			expect(lines.map((l) => l.trim())).toEqual(
+				expect.arrayContaining([expect.stringMatching(/^✓ researcher/), expect.stringMatching(/^✗ researcher/)]),
+			);
+			expect(lines.join("\n")).toContain("429 rate limited");
+		});
 	});
 
 	it("says why a child could not be started", async () => {
