@@ -16,12 +16,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { transformMathInMarkdown } from "../lib/math-unicode.ts";
-
-interface QuizDetails {
-	questions: { id: string; label: string; prompt: string; options: string[]; correctIndices: number[] }[];
-	answers: { id: string; selectedIndices: number[]; correct: boolean; idk: boolean; note?: string }[];
-	cancelled: boolean;
-}
+import { type QuizResult, questionForAnswer } from "../lib/quiz-result.ts";
 
 function extractText(message: { role: string; content: unknown }): string {
 	const content = message.content;
@@ -33,10 +28,10 @@ function extractText(message: { role: string; content: unknown }): string {
 		.join("\n");
 }
 
-function formatQuizMarkdown(details: QuizDetails): string {
+function formatQuizMarkdown(details: QuizResult): string {
 	const lines: string[] = ["**Quiz**", ""];
 	for (const a of details.answers) {
-		const q = details.questions.find((qq) => qq.id === a.id);
+		const q = questionForAnswer(details, a);
 		if (!q) continue;
 		const correctTxt = q.correctIndices.map((c) => q.options[c - 1]).join(", ");
 		const selTxt = a.selectedIndices.map((s) => q.options[s - 1]).join(", ");
@@ -122,7 +117,7 @@ export default function mdlog(pi: ExtensionAPI) {
 					count++;
 				}
 			} else if (msg.role === "toolResult" && msg.toolName === "quiz" && !msg.isError) {
-				const details = msg.details as QuizDetails | undefined;
+				const details = msg.details as QuizResult | undefined;
 				if (details && !details.cancelled && details.answers.length > 0) {
 					append(formatQuizMarkdown(details));
 					count++;
@@ -223,7 +218,7 @@ export default function mdlog(pi: ExtensionAPI) {
 
 	pi.on("tool_execution_end", (event) => {
 		if (!logPath || event.toolName !== "quiz" || event.isError) return;
-		const details = (event.result as { details?: QuizDetails } | undefined)?.details;
+		const details = (event.result as { details?: QuizResult } | undefined)?.details;
 		if (!details || details.cancelled || details.answers.length === 0) return;
 		append(formatQuizMarkdown(details));
 	});

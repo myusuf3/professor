@@ -21,6 +21,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { customUntilAborted, untilAborted } from "../lib/abortable-dialog.ts";
 import { withUiLock } from "../lib/ui-lock.ts";
 
 interface AskOption {
@@ -99,10 +100,12 @@ const AskParams = Type.Object({
 	),
 });
 
+/** Also renders calls whose options are still streaming in, so a label may not have arrived yet. */
 function normalizeOptions(
-	options: Array<{ label: string; value?: string; description?: string }> | undefined,
+	options: ReadonlyArray<{ label?: string; value?: string; description?: string }> | undefined,
 ): AskOption[] {
 	return (options || [])
+		.filter((option): option is { label: string; value?: string; description?: string } => typeof option.label === "string")
 		.map((option) => ({
 			label: option.label.trim(),
 			value: option.value?.trim() || option.label.trim(),
@@ -205,6 +208,7 @@ function buildResult(question: string, context: string | undefined, mode: AskMod
 
 async function askSingleChoice(
 	ctx: any,
+	signal: AbortSignal | undefined,
 	question: string,
 	context: string | undefined,
 	options: AskOption[],
@@ -215,7 +219,7 @@ async function askSingleChoice(
 		{ id: "other", label: otherLabel, value: "__other__", isOther: true },
 	];
 
-	return ctx.ui.custom((tui: any, theme: any, _kb: any, done: (result: AskAnswer | null) => void) => {
+	return customUntilAborted(ctx.ui, signal, (tui: any, theme: any, _kb: any, done: (result: AskAnswer | null) => void) => {
 		let optionIndex = 0;
 		let editMode = false;
 		let cachedLines: string[] | undefined;
@@ -340,6 +344,7 @@ async function askSingleChoice(
 
 async function askMultiChoice(
 	ctx: any,
+	signal: AbortSignal | undefined,
 	question: string,
 	context: string | undefined,
 	options: AskOption[],
@@ -351,7 +356,9 @@ async function askMultiChoice(
 		{ id: "submit", label: "Submit", value: "__submit__", isSubmit: true },
 	];
 
-	return ctx.ui.custom(
+	return customUntilAborted(
+		ctx.ui,
+		signal,
 		(tui: any, theme: any, _kb: any, done: (result: AskAnswer[] | null) => void) => {
 			let optionIndex = 0;
 			let editMode = false;
@@ -559,9 +566,6 @@ export default function askUserQuestion(pi: ExtensionAPI) {
 			const context = params.details?.trim() || undefined;
 			const mode: AskMode = options.length === 0 ? "text" : params.multiSelect ? "multi-select" : "single-select";
 
-			if (signal?.aborted) {
-				return cancelledResult(params.question, mode, context);
-			}
 			if (!ctx.hasUI) {
 				return unavailableResult(params.question, mode, "ask_user_question requires interactive mode", context);
 			}
@@ -569,7 +573,7 @@ export default function askUserQuestion(pi: ExtensionAPI) {
 			return withUiLock(async () => {
 				if (mode === "text") {
 					const editorTitle = context ? `${params.question}\n\n${context}` : params.question;
-					const answer = await ctx.ui.editor(editorTitle);
+					const answer = await untilAborted(() => ctx.ui.editor(editorTitle), signal);
 					if (answer === undefined) {
 						return cancelledResult(params.question, mode, context);
 					}
@@ -579,14 +583,14 @@ export default function askUserQuestion(pi: ExtensionAPI) {
 				}
 
 				if (mode === "single-select") {
-					const answer = await askSingleChoice(ctx, params.question, context, options);
+					const answer = await askSingleChoice(ctx, signal, params.question, context, options);
 					if (!answer) {
 						return cancelledResult(params.question, mode, context);
 					}
 					return buildResult(params.question, context, mode, [answer]);
 				}
 
-				const answers = await askMultiChoice(ctx, params.question, context, options);
+				const answers = await askMultiChoice(ctx, signal, params.question, context, options);
 				if (!answers) {
 					return cancelledResult(params.question, mode, context);
 				}
@@ -595,9 +599,7 @@ export default function askUserQuestion(pi: ExtensionAPI) {
 		},
 
 		renderCall(args, theme) {
-			const options = normalizeOptions(
-				args.options as Array<{ label: string; value?: string; description?: string }> | undefined,
-			);
+			const options = normalizeOptions(args.options);
 			let text = theme.fg("toolTitle", theme.bold("ask ")) + theme.fg("muted", String(args.question ?? ""));
 			if (args.multiSelect) text += theme.fg("dim", " [multi-select]");
 			if (options.length > 0) {

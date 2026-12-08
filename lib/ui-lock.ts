@@ -1,8 +1,9 @@
 /**
- * Shared UI mutex: ctx.ui.custom()/editor handles one active call at a time,
- * so all pop-up tools (quiz, ask_user_question) must serialize against each
- * other, not just against themselves. Stashed on globalThis so it stays a
- * single lock even if this module is instantiated more than once.
+ * Shared UI mutex for question dialogs (quiz, ask_user_question). pi stacks
+ * concurrent dialogs and shows the newest, so question tools called in
+ * parallel would reach the learner in reverse order; serializing across all
+ * of them shows one dialog at a time, in call order. Stashed on globalThis so
+ * it stays a single lock even if this module is instantiated more than once.
  */
 
 interface UiLock {

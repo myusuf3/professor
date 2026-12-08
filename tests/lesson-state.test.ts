@@ -64,6 +64,58 @@ describe("lesson_state — open creates durable state", () => {
 	});
 });
 
+describe("lesson_state — several questions on one node", () => {
+	async function planOneNode(mock: ReturnType<typeof create>) {
+		const tool = mock.tools.get("lesson_state")!;
+		const ctx = makeCtx(dir);
+		await tool.execute("id", { action: "open", topic: "OPRF", goal: "Explain blinding" }, null, null, ctx);
+		await tool.execute("id", { action: "plan", nodes: [{ id: "oprf", title: "Blinding", deps: [] }] }, null, null, ctx);
+		return path.join(dir, "lessons", "oprf", "state.json");
+	}
+
+	function finishQuiz(mock: ReturnType<typeof create>, answers: { correct: boolean; idk?: boolean }[]) {
+		mock.handlers.get("tool_execution_end")!({
+			toolName: "quiz",
+			isError: false,
+			result: {
+				details: {
+					questions: answers.map(() => ({ id: "oprf" })),
+					answers: answers.map((a, i) => ({ id: "oprf", questionIndex: i, correct: a.correct, idk: a.idk ?? false })),
+					cancelled: false,
+				},
+			},
+		});
+	}
+
+	it("records one attempt per question", async () => {
+		const mock = create();
+		const stateFile = await planOneNode(mock);
+		finishQuiz(mock, [{ correct: true }, { correct: true }]);
+
+		const node = JSON.parse(fs.readFileSync(stateFile, "utf8")).nodes[0];
+		expect(node.attempts).toHaveLength(2);
+		expect(node.status).toBe("verified");
+	});
+
+	it("keeps the node pending unless every question on it is correct", async () => {
+		const mock = create();
+		const stateFile = await planOneNode(mock);
+		finishQuiz(mock, [{ correct: true }, { correct: false }]);
+
+		const node = JSON.parse(fs.readFileSync(stateFile, "utf8")).nodes[0];
+		expect(node.attempts.map((a: { correct: boolean }) => a.correct)).toEqual([true, false]);
+		expect(node.status).toBe("pending");
+	});
+
+	it("treats I don't know on any question as not yet verified", async () => {
+		const mock = create();
+		const stateFile = await planOneNode(mock);
+		finishQuiz(mock, [{ correct: true }, { correct: false, idk: true }]);
+
+		expect(JSON.parse(fs.readFileSync(stateFile, "utf8")).nodes[0].status).toBe("pending");
+	});
+});
+
 describe("lesson_state — plan + quiz-driven verification", () => {
 	it("commits a plan and auto-verifies a node on a correct quiz answer", async () => {
 		const mock = create();

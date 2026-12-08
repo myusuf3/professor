@@ -189,8 +189,13 @@ export default function delegate(pi: ExtensionAPI) {
 	const agentNames = agents.map((a) => a.name);
 	if (agentNames.length === 0) return;
 
+	// StringEnum returns a pi-schema Schema, which TypeBox cannot infer through;
+	// Unsafe keeps the emitted JSON schema and restores the static string type.
+	const agentEnum = (description: string) =>
+		Type.Unsafe<string>(StringEnum(agentNames as [string, ...string[]], { description }));
+
 	const TaskItem = Type.Object({
-		agent: StringEnum(agentNames as [string, ...string[]], { description: "Agent to run" }),
+		agent: agentEnum("Agent to run"),
 		task: Type.String({ description: "Self-contained task description for the agent" }),
 	});
 
@@ -204,7 +209,7 @@ export default function delegate(pi: ExtensionAPI) {
 			"Tasks must be self-contained: the agent sees nothing of this conversation.",
 		].join(" "),
 		parameters: Type.Object({
-			agent: Type.Optional(StringEnum(agentNames as [string, ...string[]], { description: "Agent (single mode)" })),
+			agent: Type.Optional(agentEnum("Agent (single mode)")),
 			task: Type.Optional(Type.String({ description: "Task (single mode)" })),
 			tasks: Type.Optional(Type.Array(TaskItem, { description: "Tasks to run in parallel" })),
 		}),

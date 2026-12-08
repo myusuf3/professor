@@ -92,6 +92,35 @@ describe("lesson_log — quiz results are appended", () => {
 		expect(body).toContain("Score: 1/1");
 	});
 
+	it("logs each answer against its own question when questions share an id", async () => {
+		const mock = createLog();
+		const logPath = path.join(dir, "lessons", "topic", "lesson.md");
+		await mock.tools.get("lesson_log")!.execute("id", { path: logPath }, null, null, makeCtx(dir));
+
+		mock.handlers.get("tool_execution_end")!({
+			toolName: "quiz",
+			isError: false,
+			result: {
+				details: {
+					questions: [
+						{ id: "oprf", label: "Q1", prompt: "Which attack does the blind stop?", options: ["server", "wire"], correctIndices: [1] },
+						{ id: "oprf", label: "Q2", prompt: "Why unblind?", options: ["rerandomise", "cancel"], correctIndices: [2] },
+					],
+					answers: [
+						{ id: "oprf", questionIndex: 0, selectedIndices: [2], correct: false, idk: false },
+						{ id: "oprf", questionIndex: 1, selectedIndices: [2], correct: true, idk: false },
+					],
+					cancelled: false,
+				},
+			},
+		});
+
+		const body = fs.readFileSync(logPath, "utf8");
+		expect(body).toContain("❌ Which attack does the blind stop? — answered *wire*, correct: **server**");
+		expect(body).toContain("✅ Why unblind? — cancel");
+		expect(body).toContain("Score: 1/2");
+	});
+
 	it("ignores non-quiz tool results when logging", async () => {
 		const mock = createLog();
 		const logPath = path.join(dir, "lessons", "topic", "lesson.md");
