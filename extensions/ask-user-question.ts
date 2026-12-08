@@ -1,10 +1,10 @@
 /**
- * ask_user_question — structured, UNGRADED input from the learner.
+ * ask_user_question — structured, UNGRADED input from the user.
  *
  * The other half of quiz: quiz measures understanding, this gathers goals,
  * preferences, and decisions (single-select, multi-select, or free text).
  * Options always grow an "Other" entry with an inline editor, so a picker
- * never boxes the learner in.
+ * never boxes the user in.
  *
  * Ported from amosblomqvist/learn with thanks; adapted to this package's
  * pi fork and shared UI lock.
@@ -54,7 +54,7 @@ const OptionSchema = Type.Object({
 
 const AskParams = Type.Object({
 	question: Type.String({
-		description: "The single question to ask the learner. Ask exactly one question per tool call.",
+		description: "The single question to ask the user. Ask exactly one question per tool call.",
 	}),
 	details: Type.Optional(
 		Type.String({ description: "Optional extra context or instructions shown under the question." }),
@@ -62,7 +62,7 @@ const AskParams = Type.Object({
 	options: Type.Optional(
 		Type.Array(OptionSchema, {
 			description:
-				"Optional multiple-choice options. Omit or pass an empty array for free-form text input. Learners can always choose Other and type a custom answer when options are provided.",
+				"Optional multiple-choice options. Omit or pass an empty array for free-form text input. The user can always choose Other and type a custom answer when options are provided.",
 		}),
 	),
 	multiSelect: Type.Optional(
@@ -146,7 +146,7 @@ function buildDetails(
 }
 
 function cancelledResult(question: string, mode: AskMode, context?: string) {
-	const message = "Learner cancelled the question";
+	const message = "User cancelled the question";
 	return {
 		content: [{ type: "text" as const, text: message }],
 		details: buildDetails("cancelled", question, mode, [], context, message),
@@ -164,11 +164,11 @@ function buildResult(question: string, context: string | undefined, mode: AskMod
 	let text: string;
 	if (mode === "text") {
 		const answer = answers[0];
-		text = answer.label.trim().length > 0 ? `Learner answered: ${answer.label}` : "Learner submitted an empty response";
+		text = answer.label.trim().length > 0 ? `User answered: ${answer.label}` : "User submitted an empty response";
 	} else if (mode === "single-select") {
-		text = `Learner selected: ${formatAnswerForModel(answers[0])}`;
+		text = `User selected: ${formatAnswerForModel(answers[0])}`;
 	} else {
-		text = `Learner selected:\n${answers.map((answer) => `- ${formatAnswerForModel(answer)}`).join("\n")}`;
+		text = `User selected:\n${answers.map((answer) => `- ${formatAnswerForModel(answer)}`).join("\n")}`;
 	}
 	return {
 		content: [{ type: "text" as const, text }],
@@ -518,16 +518,16 @@ export default function askUserQuestion(pi: ExtensionAPI) {
 		name: "ask_user_question",
 		label: "Question",
 		description:
-			"Ask the learner a single UNGRADED question and pause until they answer. Use it for goals, preferences, pacing, and decisions — never to test understanding (that is the quiz tool's job). Ask exactly one question per call; prefer separate calls over bundling unrelated questions.",
+			"Ask the user a single UNGRADED question and pause until they answer. Use it for goals, preferences, pacing, and decisions — never to test understanding (that is the quiz tool's job). Ask exactly one question per call; prefer separate calls over bundling unrelated questions.",
 		promptSnippet:
-			"Ask the learner one ungraded clarifying, preference, or decision question before continuing.",
+			"Ask the user one ungraded clarifying, preference, or decision question before continuing.",
 		promptGuidelines: [
 			"Ask exactly one question per tool call; make multiple calls for multiple questions.",
 			"Never use this to test understanding — that is the quiz tool's job. This tool gathers goals, preferences, pacing, and decisions.",
-			'Learners can always select "Other" to provide custom text input when options are given.',
+			'The user can always select "Other" to provide custom text input when options are given.',
 			"Use multiSelect: true only when several answers to the same question are valid at once.",
 			'If you recommend an option, make it first in the list and append "(Recommended)" to its label.',
-			"Prefer this tool over guessing when the lesson's direction depends on the learner's choice.",
+			"Prefer this tool over guessing when what to do next depends on the user's choice.",
 		],
 		parameters: AskParams,
 

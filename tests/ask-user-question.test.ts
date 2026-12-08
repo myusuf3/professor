@@ -32,13 +32,13 @@ describe("ask_user_question — single-select", () => {
 		const { ui, result } = await ask({ question: "What is your goal?", options: goalOptions });
 		expect(ui.screen()).toContain("What is your goal?");
 		ui.press("2");
-		expect(await text(result)).toBe("Learner selected: 2. Understand the concept");
+		expect(await text(result)).toBe("User selected: 2. Understand the concept");
 	});
 
 	it("returns the focused option on Enter", async () => {
 		const { ui, result } = await ask({ question: "What is your goal?", options: goalOptions });
 		ui.press(keys.down, keys.down, keys.enter);
-		expect(await text(result)).toBe("Learner selected: 3. Both");
+		expect(await text(result)).toBe("User selected: 3. Both");
 	});
 
 	it("accepts a custom answer through Other", async () => {
@@ -46,13 +46,13 @@ describe("ask_user_question — single-select", () => {
 		ui.press(keys.down, keys.down, keys.down, keys.enter);
 		ui.type("build my own");
 		ui.press(keys.enter);
-		expect(await text(result)).toBe("Learner selected: Other: build my own");
+		expect(await text(result)).toBe("User selected: Other: build my own");
 	});
 
 	it("cancels on Escape", async () => {
 		const { ui, result } = await ask({ question: "What is your goal?", options: goalOptions });
 		ui.press(keys.escape);
-		expect(await text(result)).toBe("Learner cancelled the question");
+		expect(await text(result)).toBe("User cancelled the question");
 	});
 });
 
@@ -62,7 +62,7 @@ describe("ask_user_question — multi-select", () => {
 		ui.press("1", "3");
 		for (let i = 0; i < 4; i++) ui.press(keys.down);
 		ui.press(keys.enter);
-		expect(await text(result)).toBe("Learner selected:\n- 1. Read the code (Recommended)\n- 3. Both");
+		expect(await text(result)).toBe("User selected:\n- 1. Read the code (Recommended)\n- 3. Both");
 	});
 
 	it("keeps Submit locked until something is selected", async () => {
@@ -115,13 +115,13 @@ describe("ask_user_question — free text", () => {
 		const { ui, result } = await ask({ question: "What do you already know?", details: "A sentence is fine." });
 		expect(ui.editorTitle()).toBe("What do you already know?\n\nA sentence is fine.");
 		ui.submitEditor("  modular arithmetic  ");
-		expect(await text(result)).toBe("Learner answered: modular arithmetic");
+		expect(await text(result)).toBe("User answered: modular arithmetic");
 	});
 
 	it("reports a closed editor as cancelled", async () => {
 		const { ui, result } = await ask({ question: "What do you already know?" });
 		ui.submitEditor(undefined);
-		expect(await text(result)).toBe("Learner cancelled the question");
+		expect(await text(result)).toBe("User cancelled the question");
 	});
 });
 
@@ -139,5 +139,14 @@ describe("ask_user_question — rendering a call while its arguments stream in",
 
 	it("renders before the question itself has arrived", () => {
 		expect(renderCall({})).toContain("ask");
+	});
+});
+
+describe("ask_user_question — outside lessons", () => {
+	it("describes itself without assuming a lesson, since every pi session loads it", () => {
+		const tool = askTool() as unknown as { description: string; promptSnippet?: string; promptGuidelines?: string[] };
+		const modelFacing = [tool.description, tool.promptSnippet ?? "", ...(tool.promptGuidelines ?? [])].join("\n");
+
+		expect(modelFacing).not.toMatch(/learner|lesson/i);
 	});
 });
