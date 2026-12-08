@@ -48,16 +48,21 @@ export interface DialogHarness {
 	type(text: string): void;
 	/** The open dialog as plain text; fails if any line is wider than the terminal, as pi does. */
 	screen(width?: number): string;
+	/** Title of the open ctx.ui.editor() dialog, if one is open. */
+	editorTitle(): string | undefined;
+	/** Submits (or, with undefined, cancels) the open ctx.ui.editor() dialog. */
+	submitEditor(value: string | undefined): void;
 }
 
 const harnesses = new Set<DialogHarness>();
 
 /**
- * Escapes out of any dialog a test left open. Question tools share one UI
- * lock, so an abandoned dialog would block every later test's dialog.
+ * Closes any dialog a test left open. Question tools share one UI lock, so
+ * an abandoned dialog would block every later test's dialog.
  */
 export async function closeOpenDialogs(): Promise<void> {
 	for (const harness of harnesses) {
+		if (harness.editorTitle() !== undefined) harness.submitEditor(undefined);
 		for (let attempt = 0; attempt < 5 && harness.isOpen(); attempt++) harness.press(keys.escape);
 	}
 	harnesses.clear();
@@ -66,6 +71,7 @@ export async function closeOpenDialogs(): Promise<void> {
 
 export function createDialogHarness(): DialogHarness {
 	let open: DialogComponent | undefined;
+	let editor: { title: string; resolve(value: string | undefined): void } | undefined;
 	let openedCount = 0;
 	const tui = { requestRender() {}, terminal: { rows: 40, columns: 100 } };
 
@@ -93,6 +99,12 @@ export function createDialogHarness(): DialogHarness {
 					});
 				});
 			},
+			editor(title: string) {
+				openedCount++;
+				return new Promise<string | undefined>((resolve) => {
+					editor = { title, resolve };
+				});
+			},
 		},
 	};
 
@@ -105,6 +117,13 @@ export function createDialogHarness(): DialogHarness {
 		ctx,
 		opened: () => openedCount,
 		isOpen: () => open !== undefined,
+		editorTitle: () => editor?.title,
+		submitEditor(value) {
+			if (!editor) throw new Error("no editor dialog is open");
+			const { resolve } = editor;
+			editor = undefined;
+			resolve(value);
+		},
 		press(...inputs) {
 			for (const input of inputs) current().handleInput?.(input);
 		},
