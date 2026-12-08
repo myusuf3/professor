@@ -142,13 +142,16 @@ Walk the DAG one node per turn. For each node:
    Give every question on this node the node's id as its question id —
    questions on one node share it, so never invent variants like `oprf-2`.
    The node is then marked verified automatically once every question on
-   it is answered correctly.
+   it is answered correctly; the quiz result tells you which node statuses
+   changed, and flags any question id that matched no node (those answers
+   were not recorded).
    - Correct → advance to the next node.
    - Wrong or IDK → do not repeat the same explanation louder. Diagnose from
      their selected distractor and reasoning note, re-derive the step from a
-     different angle, then re-quiz with a fresh question. If a supposedly
-     verified concept turns out shaky, demote it: `lesson_state` action
-     "mark" with status "pending".
+     different angle, then re-quiz with a fresh question. A quiz miss on a
+     verified or prior node sends it back to pending automatically; if a
+     concept turns out shaky some other way, demote it yourself:
+     `lesson_state` action "mark" with `nodeStatus: "pending"`.
 4. Every few nodes, show where you are in the DAG.
 
 Never teach ahead of the last verified node. If the learner asks a question,
@@ -180,7 +183,7 @@ next lesson.
 
 ## Resuming a lesson
 
-When a fresh session picks up an in-progress lesson (via `/resume`, or an
+When a fresh session picks up an in-progress lesson (via `/lesson`, or an
 active lesson found in Phase 0):
 
 1. `lesson_state` (action "open") with the state file's path from "list".
@@ -200,5 +203,6 @@ active lesson found in Phase 0):
 
 When the goal node is verified (or the learner stops): summarize what was
 built, in dependency order; list the nodes left unvisited and any still-open
-gaps as the natural next lesson; write both into the lesson log, then call
-`lesson_state` (action "complete").
+gaps as the natural next lesson; write both into the lesson log. Only once
+the goal node is verified, call `lesson_state` (action "complete"); a lesson
+the learner merely paused stays active so it can be resumed.

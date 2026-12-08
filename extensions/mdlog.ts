@@ -1,21 +1,21 @@
 /**
- * mdlog — mirror the lesson into a plain markdown file, and render LaTeX
- * as Unicode in the terminal.
+ * mdlog — mirror the lesson into a plain markdown file.
  *
- * The file on disk keeps raw LaTeX ($...$ / $$...$$) so any KaTeX-aware
- * viewer (VS Code preview, GitHub) renders it properly; the terminal gets
- * a best-effort Unicode approximation via a display-only transformer.
+ * The file keeps raw LaTeX ($...$ / $$...$$) so any KaTeX-aware viewer
+ * (VS Code preview, GitHub) renders it; in the terminal, pi renders the same
+ * math itself.
  *
  * The model links a log file with the `lesson_log` tool (the teach skill
  * tells it to); the user can inspect or override with /log.
  */
 
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { fileURLToPath } from "node:url";
+import { type ExtensionAPI, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { transformMathInMarkdown } from "../lib/math-unicode.ts";
+import type { AskResultDetails } from "../lib/ask-result.ts";
 import { type QuizResult, questionForAnswer } from "../lib/quiz-result.ts";
 
 function extractText(message: { role: string; content: unknown }): string {
@@ -26,6 +26,53 @@ function extractText(message: { role: string; content: unknown }): string {
 		.filter((b): b is { type: "text"; text: string } => b?.type === "text" && typeof b.text === "string")
 		.map((b) => b.text)
 		.join("\n");
+}
+
+/** The calendar date where the learner is, as YYYY-MM-DD. */
+function localDate(d: Date): string {
+	const pad = (n: number) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
+ * What the learner saw of an assistant message, or "" for one that errored:
+ * pi retries those, so logging the partial text would duplicate the answer.
+ */
+function assistantText(message: { role: string; content: unknown; stopReason?: string }): string {
+	if (message.stopReason === "error") return "";
+	return extractText(message).trim();
+}
+
+/** A professor prompt template, split around its `$@` argument placeholder. */
+interface TemplateShape {
+	name: string;
+	before: string;
+	after: string;
+}
+
+function loadTemplateShapes(dir: string): TemplateShape[] {
+	let files: string[];
+	try {
+		files = readdirSync(dir).filter((f) => f.endsWith(".md"));
+	} catch {
+		return [];
+	}
+	return files.flatMap((f) => {
+		const parts = parseFrontmatter(readFileSync(path.join(dir, f), "utf8")).body.split("$@");
+		if (parts.length !== 2) return [];
+		return [{ name: f.slice(0, -".md".length), before: parts[0].trim(), after: parts[1].trim() }];
+	});
+}
+
+/** The command the learner typed, when `text` is pi's expansion of one of the templates. */
+function typedCommand(text: string, templates: TemplateShape[]): string | undefined {
+	for (const t of templates) {
+		if (text.length < t.before.length + t.after.length) continue;
+		if (!text.startsWith(t.before) || !text.endsWith(t.after)) continue;
+		const args = text.slice(t.before.length, text.length - t.after.length).trim();
+		return args ? `/${t.name} ${args}` : `/${t.name}`;
+	}
+	return undefined;
 }
 
 function formatQuizMarkdown(details: QuizResult): string {
@@ -49,16 +96,39 @@ function formatQuizMarkdown(details: QuizResult): string {
 	return lines.join("\n");
 }
 
+function formatAskMarkdown(details: AskResultDetails): string {
+	const answers =
+		details.mode === "multi-select"
+			? details.answers.map((a) => `> - ${a.label}`)
+			: details.answers.flatMap((a) => a.label.split("\n")).map((l) => `> ${l}`);
+	return [`**Asked:** ${details.question}`, "", ...answers].join("\n");
+}
+
+/** The log entry for a tool result the learner took part in, if it has one. */
+function toolResultMarkdown(toolName: string | undefined, details: unknown): string | undefined {
+	if (toolName === "quiz") {
+		const quiz = details as QuizResult | undefined;
+		if (quiz && !quiz.cancelled && quiz.answers.length > 0) return formatQuizMarkdown(quiz);
+	}
+	if (toolName === "ask_user_question") {
+		const ask = details as AskResultDetails | undefined;
+		if (ask?.status === "answered" && ask.answers.length > 0) return formatAskMarkdown(ask);
+	}
+	return undefined;
+}
+
 export default function mdlog(pi: ExtensionAPI) {
 	let logPath: string | null = null;
+	const templates = loadTemplateShapes(fileURLToPath(new URL("../prompts", import.meta.url)));
 
 	function append(section: string) {
 		if (!logPath) return;
 		try {
 			appendFileSync(logPath, `${section.trimEnd()}\n\n`, "utf8");
 		} catch (err) {
+			const failed = logPath;
 			logPath = null;
-			throw new Error(`mdlog: failed to write ${logPath}: ${err}`);
+			throw new Error(`mdlog: failed to write ${failed}: ${err}`);
 		}
 	}
 
@@ -68,7 +138,7 @@ export default function mdlog(pi: ExtensionAPI) {
 		const created = !existsSync(resolved);
 		if (created) {
 			const heading = title ?? path.basename(resolved, ".md").replace(/[-_]/g, " ");
-			appendFileSync(resolved, `# ${heading}\n\n*${new Date().toISOString().slice(0, 10)}*\n\n`, "utf8");
+			appendFileSync(resolved, `# ${heading}\n\n*${localDate(new Date())}*\n\n`, "utf8");
 		}
 		logPath = resolved;
 		pi.appendEntry("mdlog-target", { path: resolved });
@@ -79,9 +149,11 @@ export default function mdlog(pi: ExtensionAPI) {
 	function cleanUserText(raw: string): string | null {
 		// Injected payloads (loaded skills, system reminders) are not the learner's words
 		const text = raw
-			.replace(/<(skill|system-reminder|command-name|command-args)>[\s\S]*?<\/\1>/g, "")
+			.replace(/<(skill|system-reminder|command-name|command-args)(\s[^>]*)?>[\s\S]*?<\/\1>/g, "")
 			.trim();
 		if (!text || text.startsWith("Task:")) return null;
+		const typed = typedCommand(text, templates);
+		if (typed) return `> ${typed}`;
 		return text.split("\n").map((l) => `> ${l}`).join("\n");
 	}
 
@@ -100,6 +172,7 @@ export default function mdlog(pi: ExtensionAPI) {
 				toolName?: string;
 				isError?: boolean;
 				details?: unknown;
+				stopReason?: string;
 			};
 		}[]) {
 			if (entry.type !== "message" || !entry.message) continue;
@@ -111,15 +184,15 @@ export default function mdlog(pi: ExtensionAPI) {
 					count++;
 				}
 			} else if (msg.role === "assistant") {
-				const text = extractText(msg as { role: string; content: unknown }).trim();
+				const text = assistantText(msg);
 				if (text) {
 					append(text);
 					count++;
 				}
-			} else if (msg.role === "toolResult" && msg.toolName === "quiz" && !msg.isError) {
-				const details = msg.details as QuizResult | undefined;
-				if (details && !details.cancelled && details.answers.length > 0) {
-					append(formatQuizMarkdown(details));
+			} else if (msg.role === "toolResult" && !msg.isError) {
+				const markdown = toolResultMarkdown(msg.toolName, msg.details);
+				if (markdown) {
+					append(markdown);
 					count++;
 				}
 			}
@@ -132,22 +205,19 @@ export default function mdlog(pi: ExtensionAPI) {
 		for (const entry of ctx.sessionManager.getBranch() as {
 			type: string;
 			customType?: string;
-			data?: { path?: string };
+			data?: { path?: string | null };
 		}[]) {
-			if (entry.type === "custom" && entry.customType === "mdlog-target" && entry.data?.path) {
-				logPath = entry.data.path;
+			if (entry.type === "custom" && entry.customType === "mdlog-target" && entry.data !== undefined) {
+				logPath = entry.data.path ?? null;
 			}
 		}
 	}
-
-	// Terminal LaTeX → Unicode (display-only; file and session keep raw LaTeX)
-	pi.registerMarkdownTransformer((markdown) => transformMathInMarkdown(markdown));
 
 	pi.registerTool({
 		name: "lesson_log",
 		label: "Lesson log",
 		description:
-			"Link a markdown file as the lesson log. All subsequent conversation and quiz results are appended to it. Use a per-lesson folder path like 'lessons/differential-forms/lesson.md' — the creation date is stamped into the file's header automatically.",
+			"Link a markdown file as the lesson log. All subsequent conversation, quiz results, and ask_user_question answers are appended to it. Use a per-lesson folder path like 'lessons/differential-forms/lesson.md' — the creation date is stamped into the file's header automatically.",
 		parameters: Type.Object({
 			path: Type.String({ description: "Markdown file path, relative to the working directory" }),
 			title: Type.Optional(Type.String({ description: "Heading written when the file is created" })),
@@ -206,20 +276,19 @@ export default function mdlog(pi: ExtensionAPI) {
 
 	pi.on("message_end", (event) => {
 		if (!logPath) return;
-		const message = event.message as { role: string; content: unknown };
+		const message = event.message as { role: string; content: unknown; stopReason?: string };
 		if (message.role === "user") {
 			const text = cleanUserText(extractText(message));
 			if (text) append(text);
 		} else if (message.role === "assistant") {
-			const text = extractText(message).trim();
+			const text = assistantText(message);
 			if (text) append(text);
 		}
 	});
 
 	pi.on("tool_execution_end", (event) => {
-		if (!logPath || event.toolName !== "quiz" || event.isError) return;
-		const details = (event.result as { details?: QuizResult } | undefined)?.details;
-		if (!details || details.cancelled || details.answers.length === 0) return;
-		append(formatQuizMarkdown(details));
+		if (!logPath || event.isError) return;
+		const markdown = toolResultMarkdown(event.toolName, (event.result as { details?: unknown } | undefined)?.details);
+		if (markdown) append(markdown);
 	});
 }

@@ -79,7 +79,13 @@ export function makeCtx(cwd: string): ToolCtx {
 	};
 }
 
-/** Today as the ISO date string the header/log uses. */
+/** Today's UTC date, as it appears in the ISO timestamps lesson state records. */
 export function todaysDateString(): string {
 	return new Date().toISOString().slice(0, 10);
+}
+
+/** Today in the machine's time zone, as YYYY-MM-DD. */
+export function localDateString(): string {
+	const d = new Date();
+	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }

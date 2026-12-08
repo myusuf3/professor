@@ -12,10 +12,10 @@
  * folders whenever they are encountered.
  *
  * Quiz results are captured automatically: answers whose question id
- * matches a plan node id are appended to that node's attempt history, and
- * a pending node is verified once every question on it in a quiz is
- * correct. Progress survives even if the model never updates state
- * explicitly.
+ * matches a plan node id are appended to that node's attempt history. A
+ * pending node is verified once every question on it in a quiz is correct,
+ * and any miss sends a verified or prior node back to pending. Progress
+ * survives even if the model never updates state explicitly.
  */
 
 import * as fs from "node:fs";
@@ -24,7 +24,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import type { QuizResult } from "../lib/quiz-result.ts";
+import type { QuizAnswer, QuizResult } from "../lib/quiz-result.ts";
 
 type NodeStatus = "prior" | "pending" | "verified";
 
@@ -73,11 +73,11 @@ const Params = Type.Object({
 			"gap: record something the learner flagged as not knowing (text), or mark a gap covered (gap id).",
 			"status: read the current lesson's full state.",
 			"list: find every lesson state under lessons/ with progress.",
-			"complete: mark the current lesson finished.",
+			"complete: mark the current lesson finished once its goal node is verified (a new plan or goal reactivates it).",
 		].join(" "),
 	}),
 	topic: Type.Optional(Type.String({ description: "open: lesson topic" })),
-	goal: Type.Optional(Type.String({ description: "open: one-sentence goal understanding" })),
+	goal: Type.Optional(Type.String({ description: "open: one-sentence goal understanding (on an existing lesson, a different goal replaces the old one)" })),
 	log: Type.Optional(
 		Type.String({
 			description: "open: markdown lesson log path (lessons/<topic-slug>/lesson.md) — state.json is stored in the same folder",
@@ -95,7 +95,10 @@ const Params = Type.Object({
 				title: Type.String({ description: "Short human-readable concept name" }),
 				deps: Type.Optional(Type.Array(Type.String(), { description: "Ids of prerequisite nodes" })),
 				status: Type.Optional(
-					StringEnum(NODE_STATUSES, { description: "prior = already mastered per the probe (default: pending)" }),
+					StringEnum(NODE_STATUSES, {
+						description:
+							"prior = already mastered per the probe. Omit to keep a node's current status when re-committing (new nodes start pending).",
+					}),
 				),
 			}),
 			{ description: "plan: the full dependency-ordered node list (replaces any previous plan)" },
@@ -109,8 +112,9 @@ const Params = Type.Object({
 
 function slugify(s: string): string {
 	return s
+		.normalize("NFC")
 		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/[^\p{L}\p{N}]+/gu, "-")
 		.replace(/^-+|-+$/g, "")
 		.slice(0, 60);
 }
@@ -122,19 +126,56 @@ function loadState(file: string): LessonState {
 	} catch (err) {
 		throw new Error(`lesson_state: cannot read ${file}: ${err}`);
 	}
+	let state: LessonState;
 	try {
-		const state = JSON.parse(raw) as LessonState;
-		if (!Array.isArray(state.gaps)) state.gaps = [];
-		return state;
+		state = JSON.parse(raw) as LessonState;
 	} catch (err) {
 		throw new Error(`lesson_state: ${file} is not valid JSON: ${err}`);
 	}
+	if (typeof state !== "object" || state === null || typeof state.topic !== "string" || !Array.isArray(state.nodes)) {
+		throw new Error(`lesson_state: ${file} is not a lesson state file`);
+	}
+	if (!Array.isArray(state.gaps)) state.gaps = [];
+	return state;
 }
 
+/** Replace the state file whole: a crash or full disk mid-write leaves the previous version. */
 function saveState(file: string, state: LessonState) {
 	state.updatedAt = new Date().toISOString();
 	fs.mkdirSync(path.dirname(file), { recursive: true });
-	fs.writeFileSync(file, `${JSON.stringify(state, null, "\t")}\n`, "utf8");
+	const tmp = `${file}.${process.pid}.tmp`;
+	try {
+		fs.writeFileSync(tmp, `${JSON.stringify(state, null, "\t")}\n`, "utf8");
+		fs.renameSync(tmp, file);
+	} catch (err) {
+		fs.rmSync(tmp, { force: true });
+		throw err;
+	}
+}
+
+/** A dependency cycle as a path of ids (first id repeated at the end), if the plan has one. */
+function findCycle(nodes: { id: string; deps?: string[] }[]): string[] | undefined {
+	const deps = new Map(nodes.map((n) => [n.id, n.deps ?? []]));
+	const done = new Set<string>();
+	const stack: string[] = [];
+	const visit = (id: string): string[] | undefined => {
+		const onStack = stack.indexOf(id);
+		if (onStack >= 0) return [...stack.slice(onStack), id];
+		if (done.has(id)) return undefined;
+		stack.push(id);
+		for (const d of deps.get(id) ?? []) {
+			const cycle = visit(d);
+			if (cycle) return cycle;
+		}
+		stack.pop();
+		done.add(id);
+		return undefined;
+	};
+	for (const n of nodes) {
+		const cycle = visit(n.id);
+		if (cycle) return cycle;
+	}
+	return undefined;
 }
 
 /** First pending node whose prerequisites are all satisfied. */
@@ -144,6 +185,52 @@ function nextNode(state: LessonState): LessonNode | undefined {
 			n.status === "pending" &&
 			n.deps.every((d) => state.nodes.find((x) => x.id === d)?.status !== "pending"),
 	);
+}
+
+interface QuizEffect {
+	/** Nodes whose status the quiz changed. */
+	changed: { id: string; status: NodeStatus }[];
+	/** Question ids that name no plan node, so their answers were not recorded. */
+	unknownIds: string[];
+	recorded: boolean;
+}
+
+/**
+ * Append a quiz's answers to the attempt history of the nodes they name.
+ * A node counts as known (verified or prior) only while every question on it
+ * in a quiz is correct: all correct verifies a pending node, any miss sends a
+ * known node back to pending.
+ */
+function recordQuiz(state: LessonState, answers: QuizAnswer[], at: string): QuizEffect {
+	const effect: QuizEffect = { changed: [], unknownIds: [], recorded: false };
+	for (const node of state.nodes) {
+		const mine = answers.filter((a) => a.id === node.id);
+		if (mine.length === 0) continue;
+		for (const a of mine) node.attempts.push({ at, correct: a.correct, idk: a.idk, note: a.note });
+		const before = node.status;
+		if (!mine.every((a) => a.correct)) node.status = "pending";
+		else if (node.status === "pending") node.status = "verified";
+		if (node.status !== before) effect.changed.push({ id: node.id, status: node.status });
+		effect.recorded = true;
+	}
+	const known = new Set(state.nodes.map((n) => n.id));
+	effect.unknownIds = [...new Set(answers.map((a) => a.id).filter((id) => !known.has(id)))];
+	return effect;
+}
+
+/** What the model should learn about a quiz's effect on the lesson, if anything. */
+function describeQuizEffect(state: LessonState, effect: QuizEffect): string | undefined {
+	const lines: string[] = [];
+	if (effect.changed.length > 0) {
+		lines.push(`Lesson state: ${effect.changed.map((c) => `${c.id} → ${c.status}`).join(", ")}.`);
+	}
+	if (effect.unknownIds.length > 0 && state.nodes.length > 0) {
+		lines.push(
+			`Question ids ${effect.unknownIds.join(", ")} match no plan node, so those answers were not recorded. ` +
+				`Plan node ids: ${state.nodes.map((n) => n.id).join(", ")}.`,
+		);
+	}
+	return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
 function summarize(state: LessonState): string {
@@ -177,21 +264,28 @@ export function legacyAlt(p: string): string | null {
 /**
  * Migrate legacy flat-layout lessons into per-lesson folders:
  * lessons/<slug>.state.json (+ sibling .md log and shared lessons/assets/)
- * → lessons/<slug>/{state.json, lesson.md, assets/}. Returns the moves made.
+ * → lessons/<slug>/{state.json, lesson.md, assets/}. A legacy lesson whose
+ * folder already exists is left where it is rather than overwrite it.
  */
-export function migrateLegacyLessons(cwd: string): { from: string; to: string }[] {
+export function migrateLegacyLessons(cwd: string): { moved: { from: string; to: string }[]; skipped: string[] } {
 	const dir = path.join(cwd, "lessons");
 	let entries: string[];
 	try {
 		entries = fs.readdirSync(dir);
 	} catch {
-		return [];
+		return { moved: [], skipped: [] };
 	}
-	const moves: { from: string; to: string }[] = [];
+	const moved: { from: string; to: string }[] = [];
+	const skipped: string[] = [];
 	for (const f of entries.filter((f) => f.endsWith(".state.json"))) {
 		const from = path.join(dir, f);
 		const folder = path.join(dir, path.basename(f, ".state.json"));
 		const to = path.join(folder, "state.json");
+		if (fs.existsSync(folder)) {
+			const rel = (p: string) => path.relative(cwd, p);
+			skipped.push(`${rel(from)} was not migrated: ${rel(folder)}/ already exists`);
+			continue;
+		}
 		try {
 			const state = loadState(from);
 			fs.mkdirSync(path.join(folder, "assets"), { recursive: true });
@@ -213,7 +307,7 @@ export function migrateLegacyLessons(cwd: string): { from: string; to: string }[
 			}
 			saveState(to, state);
 			fs.rmSync(from);
-			moves.push({ from, to });
+			moved.push({ from, to });
 		} catch {
 			// unreadable/partial lesson — leave it untouched
 		}
@@ -221,17 +315,19 @@ export function migrateLegacyLessons(cwd: string): { from: string; to: string }[
 	try {
 		fs.rmdirSync(path.join(dir, "assets")); // only removes it if now empty
 	} catch {}
-	return moves;
+	return { moved, skipped };
 }
 
-function scanLessons(cwd: string): { file: string; state: LessonState }[] {
-	migrateLegacyLessons(cwd);
+/** Every lesson under lessons/, most recently updated first, plus anything the learner should know about. */
+function scanLessons(cwd: string): { lessons: { file: string; state: LessonState }[]; problems: string[] } {
+	const { skipped } = migrateLegacyLessons(cwd);
+	const problems = [...skipped];
 	const dir = path.join(cwd, "lessons");
 	let entries: fs.Dirent[];
 	try {
 		entries = fs.readdirSync(dir, { withFileTypes: true });
 	} catch {
-		return [];
+		return { lessons: [], problems };
 	}
 	const found: { file: string; state: LessonState }[] = [];
 	for (const e of entries.filter((e) => e.isDirectory())) {
@@ -239,11 +335,12 @@ function scanLessons(cwd: string): { file: string; state: LessonState }[] {
 		if (!fs.existsSync(file)) continue;
 		try {
 			found.push({ file, state: loadState(file) });
-		} catch {
-			// unreadable state file — skip rather than break listing
+		} catch (err) {
+			problems.push(`${path.relative(cwd, file)} is unreadable (${err instanceof Error ? err.message : err})`);
 		}
 	}
-	return found.sort((a, b) => b.state.updatedAt.localeCompare(a.state.updatedAt));
+	found.sort((a, b) => b.state.updatedAt.localeCompare(a.state.updatedAt));
+	return { lessons: found, problems };
 }
 
 export default function lessonState(pi: ExtensionAPI) {
@@ -292,12 +389,13 @@ export default function lessonState(pi: ExtensionAPI) {
 
 			switch (params.action) {
 				case "list": {
-					const found = scanLessons(ctx.cwd);
+					const { lessons, problems } = scanLessons(ctx.cwd);
 					syncStatePath();
-					if (found.length === 0) return ok("No lesson state files under lessons/.");
-					const lines = found.map((f) => `${f.file}\n  ${summarize(f.state)} [${f.state.status}] updated ${f.state.updatedAt}`);
-					lines.push("Resume one with action 'open' and its path.");
-					return ok(lines.join("\n"));
+					const lines = lessons.map(
+						(f) => `${f.file}\n  ${summarize(f.state)} [${f.state.status}] updated ${f.state.updatedAt}`,
+					);
+					lines.push(lessons.length === 0 ? "No lesson state files under lessons/." : "Resume one with action 'open' and its path.");
+					return ok([...lines, ...problems].join("\n"));
 				}
 
 				case "open": {
@@ -313,14 +411,20 @@ export default function lessonState(pi: ExtensionAPI) {
 					} else if (params.log) {
 						const log = path.isAbsolute(params.log) ? params.log : path.join(ctx.cwd, params.log);
 						const folder = path.dirname(log);
-						if (path.basename(folder) === "lessons") {
+						if (path.basename(path.dirname(folder)) !== "lessons") {
 							throw new Error(
 								"Each lesson lives in its own folder — use lessons/<topic-slug>/lesson.md as the log path",
 							);
 						}
 						file = path.join(folder, "state.json");
 					} else if (params.topic) {
-						file = path.join(ctx.cwd, "lessons", slugify(params.topic), "state.json");
+						const slug = slugify(params.topic);
+						if (!slug) {
+							throw new Error(
+								`Topic '${params.topic}' has no letters or digits to name its folder; pass log as lessons/<topic-slug>/lesson.md`,
+							);
+						}
+						file = path.join(ctx.cwd, "lessons", slug, "state.json");
 					} else {
 						throw new Error("open requires topic (new lesson), log, or path (resume)");
 					}
@@ -329,6 +433,10 @@ export default function lessonState(pi: ExtensionAPI) {
 					if (fs.existsSync(file)) {
 						state = loadState(file);
 						if (params.log) state.log = params.log;
+						if (params.goal && params.goal !== state.goal) {
+							state.goal = params.goal;
+							state.status = "active";
+						}
 					} else {
 						if (!params.topic || !params.goal) {
 							throw new Error(`No state at ${file} — creating a new lesson requires topic and goal`);
@@ -365,15 +473,18 @@ export default function lessonState(pi: ExtensionAPI) {
 							if (!ids.has(d)) throw new Error(`Node '${n.id}' depends on unknown node '${d}'`);
 						}
 					}
+					const cycle = findCycle(params.nodes);
+					if (cycle) throw new Error(`Plan has a dependency cycle: ${cycle.join(" → ")}`);
 					const state = loadState(statePath);
 					const old = new Map(state.nodes.map((n) => [n.id, n]));
 					state.nodes = params.nodes.map((n) => ({
 						id: n.id,
 						title: n.title,
 						deps: n.deps ?? [],
-						status: (n.status as NodeStatus | undefined) ?? "pending",
+						status: (n.status as NodeStatus | undefined) ?? old.get(n.id)?.status ?? "pending",
 						attempts: old.get(n.id)?.attempts ?? [],
 					}));
+					state.status = "active";
 					saveState(statePath, state);
 					return ok(`Plan committed: ${summarize(state)}`, state);
 				}
@@ -448,13 +559,10 @@ export default function lessonState(pi: ExtensionAPI) {
 	pi.registerCommand("lessons", {
 		description: "List lessons and their progress",
 		handler: async (_args, ctx) => {
-			const found = scanLessons(ctx.cwd);
+			const { lessons, problems } = scanLessons(ctx.cwd);
 			syncStatePath();
-			if (found.length === 0) {
-				ctx.ui.notify("No lessons found under lessons/", "info");
-				return;
-			}
-			ctx.ui.notify(found.map((f) => summarize(f.state)).join("\n"), "info");
+			const lines = lessons.length === 0 ? ["No lessons found under lessons/"] : lessons.map((f) => summarize(f.state));
+			ctx.ui.notify([...lines, ...problems].join("\n"), problems.length > 0 ? "warning" : "info");
 		},
 	});
 
@@ -462,7 +570,7 @@ export default function lessonState(pi: ExtensionAPI) {
 		description: "Flag something you don't know so the lesson covers it (/gap <what>; bare /gap lists open gaps)",
 		handler: async (args, ctx) => {
 			if (!statePath) {
-				ctx.ui.notify("No lesson open — start one with /teach or pick one up with /resume", "info");
+				ctx.ui.notify("No lesson open — start one with /teach or pick one up with /lesson", "info");
 				return;
 			}
 			const state = loadState(statePath);
@@ -485,10 +593,9 @@ export default function lessonState(pi: ExtensionAPI) {
 	pi.on("session_tree", (_event, ctx) => reconstruct(ctx));
 
 	// Auto-capture quiz evidence: question id == node id → attempt history.
-	// A quiz verifies a pending node only if every question on it is correct.
-	pi.on("tool_execution_end", (event) => {
+	pi.on("tool_result", (event) => {
 		if (!statePath || event.toolName !== "quiz" || event.isError) return;
-		const details = (event.result as { details?: QuizResult } | undefined)?.details;
+		const details = event.details as QuizResult | undefined;
 		if (!details || details.cancelled || details.answers.length === 0) return;
 		let state: LessonState;
 		try {
@@ -496,15 +603,9 @@ export default function lessonState(pi: ExtensionAPI) {
 		} catch {
 			return;
 		}
-		const at = new Date().toISOString();
-		let touched = false;
-		for (const node of state.nodes) {
-			const answers = details.answers.filter((a) => a.id === node.id);
-			if (answers.length === 0) continue;
-			for (const a of answers) node.attempts.push({ at, correct: a.correct, idk: a.idk, note: a.note });
-			if (node.status === "pending" && answers.every((a) => a.correct)) node.status = "verified";
-			touched = true;
-		}
-		if (touched) saveState(statePath, state);
+		const effect = recordQuiz(state, details.answers, new Date().toISOString());
+		if (effect.recorded) saveState(statePath, state);
+		const note = describeQuizEffect(state, effect);
+		if (note) return { content: [...event.content, { type: "text" as const, text: note }] };
 	});
 }

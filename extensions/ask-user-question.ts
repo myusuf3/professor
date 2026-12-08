@@ -22,6 +22,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { customUntilAborted, untilAborted } from "../lib/abortable-dialog.ts";
+import type { AskAnswer, AskMode, AskResultDetails, AskStatus } from "../lib/ask-result.ts";
 import { withUiLock } from "../lib/ui-lock.ts";
 
 interface AskOption {
@@ -37,37 +38,6 @@ interface DisplayOption extends AskOption {
 	isSubmit?: boolean;
 }
 
-interface TextAnswer {
-	type: "text";
-	label: string;
-	value: string;
-}
-
-interface OptionAnswer {
-	type: "option";
-	label: string;
-	value: string;
-	index: number;
-}
-
-interface OtherAnswer {
-	type: "other";
-	label: string;
-	value: string;
-}
-
-type AskAnswer = TextAnswer | OptionAnswer | OtherAnswer;
-type AskStatus = "answered" | "cancelled" | "unavailable";
-type AskMode = "text" | "single-select" | "multi-select";
-
-interface AskResultDetails {
-	status: AskStatus;
-	question: string;
-	context?: string;
-	mode: AskMode;
-	answers: AskAnswer[];
-	message?: string;
-}
 
 const OptionSchema = Type.Object({
 	label: Type.String({
