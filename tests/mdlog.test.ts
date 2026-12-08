@@ -146,3 +146,33 @@ describe("lesson_log — description regression guard", () => {
 		expect(tool.description).toMatch(/date/i);
 	});
 });
+
+type Entry = Record<string, unknown>;
+
+function message(role: string, text: string, extra: Record<string, unknown> = {}): Entry {
+	return { type: "message", message: { role, content: [{ type: "text", text }], ...extra } };
+}
+
+/** Link a fresh log with the given session history, which backfills into it. */
+async function linkLog(mock: ReturnType<typeof createLog>, history: Entry[] = []) {
+	const logPath = path.join(dir, "lessons", "topic", "lesson.md");
+	const ctx = { ...makeCtx(dir), sessionManager: { getBranch: () => history } };
+	await mock.tools.get("lesson_log")!.execute("id", { path: logPath }, null, null, ctx);
+	return logPath;
+}
+
+function logBody(logPath: string) {
+	return fs.readFileSync(logPath, "utf8");
+}
+
+describe("lesson_log — what counts as the learner's words", () => {
+	it("keeps only what the learner typed after /skill:teach", async () => {
+		const expanded =
+			'<skill name="teach" location="/pkg/skills/teach/SKILL.md">\nReferences are relative to /pkg/skills/teach.\n\n# Teach\n\n## Phase 0\n</skill>\n\nexplain OPAQUE';
+		const logPath = await linkLog(createLog(), [message("user", expanded)]);
+
+		const body = logBody(logPath);
+		expect(body).toContain("> explain OPAQUE");
+		expect(body).not.toContain("Phase 0");
+	});
+});

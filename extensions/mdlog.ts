@@ -79,7 +79,7 @@ export default function mdlog(pi: ExtensionAPI) {
 	function cleanUserText(raw: string): string | null {
 		// Injected payloads (loaded skills, system reminders) are not the learner's words
 		const text = raw
-			.replace(/<(skill|system-reminder|command-name|command-args)>[\s\S]*?<\/\1>/g, "")
+			.replace(/<(skill|system-reminder|command-name|command-args)(\s[^>]*)?>[\s\S]*?<\/\1>/g, "")
 			.trim();
 		if (!text || text.startsWith("Task:")) return null;
 		return text.split("\n").map((l) => `> ${l}`).join("\n");
