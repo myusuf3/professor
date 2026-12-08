@@ -333,3 +333,18 @@ describe("lesson_log — ask_user_question answers", () => {
 		expect(logBody(logPath)).toContain("> Explain why the server never sees the password");
 	});
 });
+
+describe("lesson_log — conversation rendering", () => {
+	it("leaves text for pi to render, math included", () => {
+		const mock = createLog();
+		const shown = (markdown: string) => mock.markdownTransformers.reduce((text, transform) => transform(text), markdown);
+
+		for (const markdown of [
+			"The plan costs $5 per month and $10 per year.",
+			"Set $HOME and then $PATH before running it.",
+			"$\\texttt{verify}(p, R) \\in \\{\\text{yes}, \\text{no}\\}$",
+		]) {
+			expect(shown(markdown)).toBe(markdown);
+		}
+	});
+});

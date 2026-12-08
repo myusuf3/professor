@@ -1,10 +1,9 @@
 /**
- * mdlog — mirror the lesson into a plain markdown file, and render LaTeX
- * as Unicode in the terminal.
+ * mdlog — mirror the lesson into a plain markdown file.
  *
- * The file on disk keeps raw LaTeX ($...$ / $$...$$) so any KaTeX-aware
- * viewer (VS Code preview, GitHub) renders it properly; the terminal gets
- * a best-effort Unicode approximation via a display-only transformer.
+ * The file keeps raw LaTeX ($...$ / $$...$$) so any KaTeX-aware viewer
+ * (VS Code preview, GitHub) renders it; in the terminal, pi renders the same
+ * math itself.
  *
  * The model links a log file with the `lesson_log` tool (the teach skill
  * tells it to); the user can inspect or override with /log.
@@ -16,7 +15,6 @@ import { fileURLToPath } from "node:url";
 import { type ExtensionAPI, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { transformMathInMarkdown } from "../lib/math-unicode.ts";
 import type { AskResultDetails } from "../lib/ask-result.ts";
 import { type QuizResult, questionForAnswer } from "../lib/quiz-result.ts";
 
@@ -214,9 +212,6 @@ export default function mdlog(pi: ExtensionAPI) {
 			}
 		}
 	}
-
-	// Terminal LaTeX → Unicode (display-only; file and session keep raw LaTeX)
-	pi.registerMarkdownTransformer((markdown) => transformMathInMarkdown(markdown));
 
 	pi.registerTool({
 		name: "lesson_log",
