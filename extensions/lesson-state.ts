@@ -13,8 +13,9 @@
  *
  * Quiz results are captured automatically: answers whose question id
  * matches a plan node id are appended to that node's attempt history, and
- * a correct answer marks a pending node verified. Progress survives even
- * if the model never updates state explicitly.
+ * a pending node is verified once every question on it in a quiz is
+ * correct. Progress survives even if the model never updates state
+ * explicitly.
  */
 
 import * as fs from "node:fs";
@@ -23,6 +24,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import type { QuizResult } from "../lib/quiz-result.ts";
 
 type NodeStatus = "prior" | "pending" | "verified";
 
@@ -242,12 +244,6 @@ function scanLessons(cwd: string): { file: string; state: LessonState }[] {
 		}
 	}
 	return found.sort((a, b) => b.state.updatedAt.localeCompare(a.state.updatedAt));
-}
-
-interface QuizResultDetails {
-	questions: { id: string }[];
-	answers: { id: string; correct: boolean; idk: boolean; note?: string }[];
-	cancelled: boolean;
 }
 
 export default function lessonState(pi: ExtensionAPI) {
@@ -488,11 +484,11 @@ export default function lessonState(pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => reconstruct(ctx));
 	pi.on("session_tree", (_event, ctx) => reconstruct(ctx));
 
-	// Auto-capture quiz evidence: question id == node id → attempt history,
-	// and a correct answer promotes a pending node to verified.
+	// Auto-capture quiz evidence: question id == node id → attempt history.
+	// A quiz verifies a pending node only if every question on it is correct.
 	pi.on("tool_execution_end", (event) => {
 		if (!statePath || event.toolName !== "quiz" || event.isError) return;
-		const details = (event.result as { details?: QuizResultDetails } | undefined)?.details;
+		const details = (event.result as { details?: QuizResult } | undefined)?.details;
 		if (!details || details.cancelled || details.answers.length === 0) return;
 		let state: LessonState;
 		try {
@@ -500,12 +496,13 @@ export default function lessonState(pi: ExtensionAPI) {
 		} catch {
 			return;
 		}
+		const at = new Date().toISOString();
 		let touched = false;
-		for (const a of details.answers) {
-			const node = state.nodes.find((n) => n.id === a.id);
-			if (!node) continue;
-			node.attempts.push({ at: new Date().toISOString(), correct: a.correct, idk: a.idk, note: a.note });
-			if (a.correct && node.status === "pending") node.status = "verified";
+		for (const node of state.nodes) {
+			const answers = details.answers.filter((a) => a.id === node.id);
+			if (answers.length === 0) continue;
+			for (const a of answers) node.attempts.push({ at, correct: a.correct, idk: a.idk, note: a.note });
+			if (node.status === "pending" && answers.every((a) => a.correct)) node.status = "verified";
 			touched = true;
 		}
 		if (touched) saveState(statePath, state);
