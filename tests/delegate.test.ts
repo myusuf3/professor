@@ -35,7 +35,7 @@ interface DelegateResult {
 
 function setup(piInvocation = runFakePi) {
 	const mock = createMockPi();
-	createDelegate({ piInvocation })(mock.pi as never);
+	createDelegate({ piInvocation, killGraceMs: 200 })(mock.pi as never);
 	const tool = mock.tools.get("delegate")!;
 	const ctx = {
 		cwd: dir,
@@ -48,6 +48,16 @@ function setup(piInvocation = runFakePi) {
 }
 
 const task = (spec: TaskSpec) => JSON.stringify(spec);
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function until(condition: () => boolean, timeoutMs = 3000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (!condition()) {
+		if (Date.now() > deadline) throw new Error("condition not met in time");
+		await sleep(20);
+	}
+}
 
 describe("delegate", () => {
 	it("returns a single agent's final report", async () => {
@@ -196,6 +206,27 @@ describe("delegate", () => {
 		const { run } = setup();
 		const result = await run({ agent: "researcher", task: task({ mode: "multibyte" }) });
 		expect(result.content[0].text).toBe("∂".repeat(40000));
+	});
+
+	it("force-kills a child that ignores SIGTERM when the call is aborted, and cleans up", async () => {
+		const { run } = setup();
+		const argvFile = path.join(dir, "argv.json");
+		const pidFile = path.join(dir, "pid");
+		const controller = new AbortController();
+		const result = run({ agent: "researcher", task: task({ mode: "ignore-term", argvFile, pidFile }) }, controller.signal);
+		result.catch(() => {});
+		await until(() => fs.existsSync(pidFile));
+		controller.abort();
+
+		const settled = await Promise.race([result.then(() => "resolved", () => "rejected"), sleep(3000).then(() => "hung")]);
+		expect(settled).toBe("rejected");
+		await expect(result).rejects.toThrow(/aborted/);
+
+		const pid = Number(fs.readFileSync(pidFile, "utf8"));
+		expect(() => process.kill(pid, 0)).toThrow();
+		const argv: string[] = JSON.parse(fs.readFileSync(argvFile, "utf8"));
+		const promptFile = argv[argv.indexOf("--append-system-prompt") + 1];
+		expect(fs.existsSync(path.dirname(promptFile))).toBe(false);
 	});
 
 	it("says why a child could not be started", async () => {

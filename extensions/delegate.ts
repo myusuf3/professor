@@ -99,7 +99,11 @@ const currentPi = (args: string[]): PiInvocation =>
 export interface DelegateOptions {
 	/** Builds the command that starts a child pi; defaults to rerunning the current pi. */
 	piInvocation?: (args: string[]) => PiInvocation;
+	/** How long an aborted child gets to exit after SIGTERM before it is killed. */
+	killGraceMs?: number;
 }
+
+type ChildRunner = Required<DelegateOptions>;
 
 type AgentFrontmatter = Record<string, unknown> & {
 	name?: string;
@@ -139,7 +143,7 @@ async function runAgent(
 	signal: AbortSignal | undefined,
 	result: TaskResult,
 	onProgress: () => void,
-	piInvocation: (args: string[]) => PiInvocation,
+	runner: ChildRunner,
 ): Promise<void> {
 	const args = ["--mode", "json", "-p", "--no-session"];
 	const model = agent.model ?? defaults.model;
@@ -154,16 +158,16 @@ async function runAgent(
 	}
 
 	const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "professor-"));
-	const promptPath = path.join(tmpDir, "prompt.md");
-	await fs.promises.writeFile(promptPath, agent.systemPrompt, { encoding: "utf8", mode: 0o600 });
-	args.push("--append-system-prompt", promptPath);
-	args.push(`Task: ${task}`);
-
 	let wasAborted = false;
 	const lastStop: StopInfo = {};
 	try {
+		const promptPath = path.join(tmpDir, "prompt.md");
+		await fs.promises.writeFile(promptPath, agent.systemPrompt, { encoding: "utf8", mode: 0o600 });
+		args.push("--append-system-prompt", promptPath);
+		args.push(`Task: ${task}`);
+
 		const outcome = await new Promise<ChildOutcome>((resolve) => {
-			const invocation = piInvocation(args);
+			const invocation = runner.piInvocation(args);
 			const proc = spawn(invocation.command, invocation.args, {
 				cwd,
 				shell: false,
@@ -216,26 +220,35 @@ async function runAgent(
 			proc.stderr.on("data", (data: string) => {
 				result.stderr += data;
 			});
+			// proc.killed only says a signal was sent, so track the exit itself.
+			let exited = false;
+			let killTimer: NodeJS.Timeout | undefined;
+			const kill = () => {
+				wasAborted = true;
+				proc.kill("SIGTERM");
+				killTimer = setTimeout(() => {
+					if (!exited) proc.kill("SIGKILL");
+				}, runner.killGraceMs);
+			};
+			const finish = (outcome: ChildOutcome) => {
+				clearTimeout(killTimer);
+				signal?.removeEventListener("abort", kill);
+				resolve(outcome);
+			};
+			proc.on("exit", () => {
+				exited = true;
+			});
 			proc.on("close", (code, signalName) => {
 				if (buffer.trim()) processLine(buffer);
-				resolve({ code, signal: signalName });
+				finish({ code, signal: signalName });
 			});
 			proc.on("error", (err) => {
 				result.error = `could not start pi: ${err.message}`;
-				resolve({ code: null, signal: null });
+				finish({ code: null, signal: null });
 			});
 
-			if (signal) {
-				const kill = () => {
-					wasAborted = true;
-					proc.kill("SIGTERM");
-					setTimeout(() => {
-						if (!proc.killed) proc.kill("SIGKILL");
-					}, 5000);
-				};
-				if (signal.aborted) kill();
-				else signal.addEventListener("abort", kill, { once: true });
-			}
+			if (signal?.aborted) kill();
+			else signal?.addEventListener("abort", kill, { once: true });
 		});
 		result.exitCode = outcome.code;
 		if (wasAborted) throw new Error("Subagent aborted");
@@ -297,13 +310,16 @@ function reportBody(r: TaskResult): string {
 }
 
 export function createDelegate(options: DelegateOptions = {}) {
-	const piInvocation = options.piInvocation ?? currentPi;
-	return (pi: ExtensionAPI) => registerDelegate(pi, piInvocation);
+	const runner: ChildRunner = {
+		piInvocation: options.piInvocation ?? currentPi,
+		killGraceMs: options.killGraceMs ?? 5000,
+	};
+	return (pi: ExtensionAPI) => registerDelegate(pi, runner);
 }
 
 export default createDelegate();
 
-function registerDelegate(pi: ExtensionAPI, piInvocation: (args: string[]) => PiInvocation) {
+function registerDelegate(pi: ExtensionAPI, runner: ChildRunner) {
 	const agents = loadAgents();
 	const agentNames = agents.map((a) => a.name);
 	if (agentNames.length === 0) return;
@@ -365,7 +381,7 @@ function registerDelegate(pi: ExtensionAPI, piInvocation: (args: string[]) => Pi
 				while (next < items.length) {
 					const i = next++;
 					const agent = agents.find((a) => a.name === items[i].agent)!;
-					await runAgent(agent, items[i].task, ctx.cwd, defaults, signal, results[i], emit, piInvocation);
+					await runAgent(agent, items[i].task, ctx.cwd, defaults, signal, results[i], emit, runner);
 				}
 			});
 			await Promise.all(workers);
