@@ -83,6 +83,16 @@ describe("delegate", () => {
 		expect(argv.at(-1)).toMatch(/^Task: /);
 	});
 
+	it("lets the researcher use pi-web-access's search and fetch tools", async () => {
+		const { run } = setup();
+		const argvFile = path.join(dir, "argv.json");
+		await run({ agent: "researcher", task: task({ mode: "ok", argvFile }) });
+		const argv: string[] = JSON.parse(fs.readFileSync(argvFile, "utf8"));
+		expect(argv[argv.indexOf("--tools") + 1].split(",")).toEqual(
+			expect.arrayContaining(["web_search", "fetch_content"]),
+		);
+	});
+
 	it("keeps the user's skills and prompt templates out of the child's context", async () => {
 		const { run } = setup();
 		const argvFile = path.join(dir, "argv.json");
