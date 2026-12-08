@@ -112,8 +112,9 @@ const Params = Type.Object({
 
 function slugify(s: string): string {
 	return s
+		.normalize("NFC")
 		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/[^\p{L}\p{N}]+/gu, "-")
 		.replace(/^-+|-+$/g, "")
 		.slice(0, 60);
 }
@@ -413,7 +414,13 @@ export default function lessonState(pi: ExtensionAPI) {
 						}
 						file = path.join(folder, "state.json");
 					} else if (params.topic) {
-						file = path.join(ctx.cwd, "lessons", slugify(params.topic), "state.json");
+						const slug = slugify(params.topic);
+						if (!slug) {
+							throw new Error(
+								`Topic '${params.topic}' has no letters or digits to name its folder; pass log as lessons/<topic-slug>/lesson.md`,
+							);
+						}
+						file = path.join(ctx.cwd, "lessons", slug, "state.json");
 					} else {
 						throw new Error("open requires topic (new lesson), log, or path (resume)");
 					}

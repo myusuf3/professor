@@ -415,3 +415,23 @@ describe("lesson_state — unreadable state", () => {
 		expect(result.content[0].text).toContain("lessons/limits/state.json is unreadable");
 	});
 });
+
+describe("lesson_state — lesson folder names", () => {
+	async function open(mock: ReturnType<typeof create>, topic: string) {
+		return mock.tools.get("lesson_state")!.execute("id", { action: "open", topic, goal: "Learn it" }, null, null, makeCtx(dir));
+	}
+
+	it("gives topics in any script their own folder", async () => {
+		const mock = create();
+		await open(mock, "Теория групп");
+		await open(mock, "线性代数");
+
+		expect(readState("теория-групп").topic).toBe("Теория групп");
+		expect(readState("线性代数").topic).toBe("线性代数");
+	});
+
+	it("asks for a log path when the topic has nothing to name a folder after", async () => {
+		await expect(open(create(), "∂ / ∇")).rejects.toThrow("lessons/<topic-slug>/lesson.md");
+		expect(fs.existsSync(path.join(dir, "lessons", "state.json"))).toBe(false);
+	});
+});
