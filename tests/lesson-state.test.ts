@@ -324,3 +324,41 @@ describe("lesson_state — reports a quiz's effect to the model", () => {
 		expect(quizResult(mock, quizOn([["a", true]]))).toBeUndefined();
 	});
 });
+
+describe("lesson_state — a completed lesson can be picked up again", () => {
+	async function completed(mock: ReturnType<typeof create>) {
+		await openLesson(mock);
+		await plan(mock, [{ id: "a", title: "A" }]);
+		await mock.tools.get("lesson_state")!.execute("id", { action: "complete" }, null, null, makeCtx(dir));
+		expect(readState().status).toBe("complete");
+	}
+
+	it("reactivates when a new plan is committed", async () => {
+		const mock = create();
+		await completed(mock);
+
+		await plan(mock, [{ id: "a", title: "A" }, { id: "b", title: "B", deps: ["a"] }]);
+
+		expect(readState().status).toBe("active");
+	});
+
+	it("takes a new goal and reactivates when reopened with one", async () => {
+		const mock = create();
+		await completed(mock);
+
+		await mock.tools
+			.get("lesson_state")!
+			.execute("id", { action: "open", topic: "Limits", goal: "Prove the squeeze theorem" }, null, null, makeCtx(dir));
+
+		expect(readState()).toMatchObject({ goal: "Prove the squeeze theorem", status: "active" });
+	});
+
+	it("stays complete when reopened with its own goal", async () => {
+		const mock = create();
+		await completed(mock);
+
+		await openLesson(mock);
+
+		expect(readState().status).toBe("complete");
+	});
+});

@@ -203,5 +203,6 @@ active lesson found in Phase 0):
 
 When the goal node is verified (or the learner stops): summarize what was
 built, in dependency order; list the nodes left unvisited and any still-open
-gaps as the natural next lesson; write both into the lesson log, then call
-`lesson_state` (action "complete").
+gaps as the natural next lesson; write both into the lesson log. Only once
+the goal node is verified, call `lesson_state` (action "complete"); a lesson
+the learner merely paused stays active so it can be resumed.

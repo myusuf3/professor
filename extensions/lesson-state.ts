@@ -73,11 +73,11 @@ const Params = Type.Object({
 			"gap: record something the learner flagged as not knowing (text), or mark a gap covered (gap id).",
 			"status: read the current lesson's full state.",
 			"list: find every lesson state under lessons/ with progress.",
-			"complete: mark the current lesson finished.",
+			"complete: mark the current lesson finished once its goal node is verified (a new plan or goal reactivates it).",
 		].join(" "),
 	}),
 	topic: Type.Optional(Type.String({ description: "open: lesson topic" })),
-	goal: Type.Optional(Type.String({ description: "open: one-sentence goal understanding" })),
+	goal: Type.Optional(Type.String({ description: "open: one-sentence goal understanding (on an existing lesson, a different goal replaces the old one)" })),
 	log: Type.Optional(
 		Type.String({
 			description: "open: markdown lesson log path (lessons/<topic-slug>/lesson.md) — state.json is stored in the same folder",
@@ -403,6 +403,10 @@ export default function lessonState(pi: ExtensionAPI) {
 					if (fs.existsSync(file)) {
 						state = loadState(file);
 						if (params.log) state.log = params.log;
+						if (params.goal && params.goal !== state.goal) {
+							state.goal = params.goal;
+							state.status = "active";
+						}
 					} else {
 						if (!params.topic || !params.goal) {
 							throw new Error(`No state at ${file} — creating a new lesson requires topic and goal`);
@@ -450,6 +454,7 @@ export default function lessonState(pi: ExtensionAPI) {
 						status: (n.status as NodeStatus | undefined) ?? old.get(n.id)?.status ?? "pending",
 						attempts: old.get(n.id)?.attempts ?? [],
 					}));
+					state.status = "active";
 					saveState(statePath, state);
 					return ok(`Plan committed: ${summarize(state)}`, state);
 				}
