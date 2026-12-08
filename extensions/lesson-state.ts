@@ -134,10 +134,18 @@ function loadState(file: string): LessonState {
 	}
 }
 
+/** Replace the state file whole: a crash or full disk mid-write leaves the previous version. */
 function saveState(file: string, state: LessonState) {
 	state.updatedAt = new Date().toISOString();
 	fs.mkdirSync(path.dirname(file), { recursive: true });
-	fs.writeFileSync(file, `${JSON.stringify(state, null, "\t")}\n`, "utf8");
+	const tmp = `${file}.${process.pid}.tmp`;
+	try {
+		fs.writeFileSync(tmp, `${JSON.stringify(state, null, "\t")}\n`, "utf8");
+		fs.renameSync(tmp, file);
+	} catch (err) {
+		fs.rmSync(tmp, { force: true });
+		throw err;
+	}
 }
 
 /** A dependency cycle as a path of ids (first id repeated at the end), if the plan has one. */
