@@ -1,0 +1,126 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import svgTools from "../lib/visual-tools/svg-tools.ts";
+import { createMockPi } from "./helpers.ts";
+
+const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="white"/></svg>';
+const PNG_BYTES = "fake png bytes";
+
+let dir: string;
+let bin: string;
+const originalPath = process.env.PATH;
+
+beforeEach(() => {
+	dir = fs.mkdtempSync(path.join(os.tmpdir(), "professor-svg-test-"));
+	bin = path.join(dir, "bin");
+	fs.mkdirSync(bin);
+	fs.mkdirSync(path.join(dir, "cwd"));
+	process.env.PATH = bin;
+});
+
+afterEach(() => {
+	process.env.PATH = originalPath;
+	fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** Installs a fake renderer on PATH; `body` is a node script given argv as `args`. */
+function fakeRenderer(name: string, body: string) {
+	const file = path.join(bin, name);
+	fs.writeFileSync(file, `#!${process.execPath}\nconst args = process.argv.slice(2);\nconst fs = require("node:fs");\n${body}\n`);
+	fs.chmodSync(file, 0o755);
+}
+
+const writesPng = `fs.writeFileSync(args.at(-1), ${JSON.stringify(PNG_BYTES)});`;
+const rsvgWritesPng = `fs.writeFileSync(args[args.indexOf("-o") + 1], ${JSON.stringify(PNG_BYTES)});`;
+const fails = (message: string) => `process.stderr.write(${JSON.stringify(message)}); process.exit(1);`;
+
+type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+interface ToolResult {
+	content: Content[];
+	details?: Record<string, unknown>;
+}
+
+function setup() {
+	const mock = createMockPi();
+	svgTools(mock.pi as never);
+	const ctx = { cwd: path.join(dir, "cwd") };
+	const call = (name: string, params: Record<string, unknown> = {}, signal?: AbortSignal) =>
+		mock.tools.get(name)!.execute("call-1", params, signal, undefined, ctx as never) as unknown as Promise<ToolResult>;
+	return { call, mock, cwd: ctx.cwd };
+}
+
+const textOf = (result: ToolResult) =>
+	result.content
+		.filter((c): c is { type: "text"; text: string } => c.type === "text")
+		.map((c) => c.text)
+		.join("\n");
+
+describe("write_svg", () => {
+	it("rejects an empty or non-SVG source", async () => {
+		const { call } = setup();
+		await expect(call("write_svg", { source: "  " })).rejects.toThrow(/non-empty/);
+		await expect(call("write_svg", { source: "<div/>" })).rejects.toThrow(/<svg>/);
+	});
+});
+
+describe("edit_svg", () => {
+	it("replaces text that occurs exactly once and refuses ambiguous or missing text", async () => {
+		const { call } = setup();
+		fakeRenderer("rsvg-convert", rsvgWritesPng);
+		await call("write_svg", { source: SVG });
+		const edited = await call("edit_svg", { old_text: 'fill="white"', new_text: 'fill="#fff"' });
+		expect(textOf(edited)).toContain('fill="#fff"');
+		await expect(call("edit_svg", { old_text: "nope", new_text: "x" })).rejects.toThrow(/not found/);
+		await expect(call("edit_svg", { old_text: '"', new_text: "'" })).rejects.toThrow(/appears \d+ times/);
+	});
+});
+
+describe("render_svg", () => {
+	it("returns the render inline as a PNG", async () => {
+		const { call } = setup();
+		fakeRenderer("rsvg-convert", rsvgWritesPng);
+		await call("write_svg", { source: SVG });
+		const result = await call("render_svg");
+		expect(result.content).toContainEqual({
+			type: "image",
+			data: Buffer.from(PNG_BYTES).toString("base64"),
+			mimeType: "image/png",
+		});
+		expect(textOf(result)).toMatch(/Preview render/);
+	});
+
+	it("falls back to ImageMagick when rsvg-convert is missing", async () => {
+		const { call } = setup();
+		fakeRenderer("magick", writesPng);
+		await call("write_svg", { source: SVG });
+		const result = await call("render_svg");
+		expect(result.content.some((c) => c.type === "image")).toBe(true);
+	});
+
+	it("publishes the SVG source to save_as, relative to the working directory", async () => {
+		const { call, cwd } = setup();
+		fakeRenderer("rsvg-convert", rsvgWritesPng);
+		await call("write_svg", { source: SVG });
+		const result = await call("render_svg", { save_as: "lessons/demo/assets/fig.svg" });
+		expect(fs.readFileSync(path.join(cwd, "lessons/demo/assets/fig.svg"), "utf8")).toBe(SVG);
+		expect(result.details).toMatchObject({ ok: true, published: path.join(cwd, "lessons/demo/assets/fig.svg") });
+	});
+
+	it("refuses a save_as that is not an .svg path", async () => {
+		const { call } = setup();
+		fakeRenderer("rsvg-convert", rsvgWritesPng);
+		await call("write_svg", { source: SVG });
+		await expect(call("render_svg", { save_as: "fig.png" })).rejects.toThrow(/must be a \.svg path/);
+	});
+
+	it("returns the renderer's error when the SVG does not render", async () => {
+		const { call } = setup();
+		fakeRenderer("rsvg-convert", fails("XML parse error: line 2 column 1"));
+		await call("write_svg", { source: SVG });
+		const result = await call("render_svg");
+		expect(result.details).toMatchObject({ ok: false });
+		expect(textOf(result)).toMatch(/SVG render FAILED[\s\S]*XML parse error: line 2 column 1/);
+	});
+});
