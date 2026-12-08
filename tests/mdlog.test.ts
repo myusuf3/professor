@@ -250,3 +250,14 @@ describe("lesson_log — failed responses", () => {
 		expect(logBody(logPath).match(/## Node 4/g)).toHaveLength(1);
 	});
 });
+
+describe("lesson_log — a write that fails", () => {
+	it("names the file it could not write", async () => {
+		const mock = createLog();
+		const logPath = await linkLog(mock);
+		fs.rmSync(logPath);
+		fs.mkdirSync(logPath);
+
+		expect(() => mock.handlers.get("message_end")!(message("user", "hello"))).toThrow(`mdlog: failed to write ${logPath}`);
+	});
+});

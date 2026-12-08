@@ -100,8 +100,9 @@ export default function mdlog(pi: ExtensionAPI) {
 		try {
 			appendFileSync(logPath, `${section.trimEnd()}\n\n`, "utf8");
 		} catch (err) {
+			const failed = logPath;
 			logPath = null;
-			throw new Error(`mdlog: failed to write ${logPath}: ${err}`);
+			throw new Error(`mdlog: failed to write ${failed}: ${err}`);
 		}
 	}
 
