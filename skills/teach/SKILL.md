@@ -139,8 +139,10 @@ Walk the DAG one node per turn. For each node:
 3. Verify before advancing: call `quiz` with 1-3 questions on this node —
    application questions (compute, predict, choose the valid inference), not
    recall of your own words.
-   Use the node's id as the question id — a correct answer then marks the
-   node verified in the lesson state automatically.
+   Give every question on this node the node's id as its question id —
+   questions on one node share it, so never invent variants like `oprf-2`.
+   The node is then marked verified automatically once every question on
+   it is answered correctly.
    - Correct → advance to the next node.
    - Wrong or IDK → do not repeat the same explanation louder. Diagnose from
      their selected distractor and reasoning note, re-derive the step from a
