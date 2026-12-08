@@ -50,6 +50,20 @@ export interface DialogHarness {
 	screen(width?: number): string;
 }
 
+const harnesses = new Set<DialogHarness>();
+
+/**
+ * Escapes out of any dialog a test left open. Question tools share one UI
+ * lock, so an abandoned dialog would block every later test's dialog.
+ */
+export async function closeOpenDialogs(): Promise<void> {
+	for (const harness of harnesses) {
+		for (let attempt = 0; attempt < 5 && harness.isOpen(); attempt++) harness.press(keys.escape);
+	}
+	harnesses.clear();
+	await settle();
+}
+
 export function createDialogHarness(): DialogHarness {
 	let open: DialogComponent | undefined;
 	let openedCount = 0;
@@ -87,7 +101,7 @@ export function createDialogHarness(): DialogHarness {
 		return open;
 	}
 
-	return {
+	const harness: DialogHarness = {
 		ctx,
 		opened: () => openedCount,
 		isOpen: () => open !== undefined,
@@ -107,6 +121,8 @@ export function createDialogHarness(): DialogHarness {
 			return lines.map((l) => l.replace(ANSI, "")).join("\n");
 		},
 	};
+	harnesses.add(harness);
+	return harness;
 }
 
 /** Lets a dialog that waits on the shared UI lock or an async factory open. */

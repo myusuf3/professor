@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import quiz from "../extensions/quiz.ts";
-import { createDialogHarness, digitFor, keys, settle } from "./dialog-harness.ts";
+import { closeOpenDialogs, createDialogHarness, digitFor, keys, settle } from "./dialog-harness.ts";
 import { createMockPi } from "./helpers.ts";
+
+afterEach(closeOpenDialogs);
 
 interface QuestionParams {
 	id: string;
@@ -130,11 +132,14 @@ describe("quiz — several questions", () => {
 	});
 
 	it("keeps Submit locked until every question is answered", async () => {
-		const { ui } = await start([question({ id: "n1" }), question({ id: "n2" })]);
+		const { ui, result } = await start([question({ id: "n1" }), question({ id: "n2" })]);
 		ui.press(digitFor(ui.screen(), "alpha"), keys.tab);
 		expect(ui.screen()).toContain("Unanswered: Q2");
 		ui.press(keys.enter);
 		expect(ui.screen()).toContain("Ready to submit");
+
+		ui.press(keys.escape);
+		expect(text(await result)).toBe("Learner cancelled the quiz");
 	});
 });
 
