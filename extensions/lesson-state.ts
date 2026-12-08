@@ -516,9 +516,9 @@ export default function lessonState(pi: ExtensionAPI) {
 
 	// Auto-capture quiz evidence: question id == node id → attempt history.
 	// A quiz verifies a pending node only if every question on it is correct.
-	pi.on("tool_execution_end", (event) => {
+	pi.on("tool_result", (event) => {
 		if (!statePath || event.toolName !== "quiz" || event.isError) return;
-		const details = (event.result as { details?: QuizResult } | undefined)?.details;
+		const details = event.details as QuizResult | undefined;
 		if (!details || details.cancelled || details.answers.length === 0) return;
 		let state: LessonState;
 		try {

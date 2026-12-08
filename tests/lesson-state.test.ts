@@ -21,6 +21,19 @@ function create() {
 	return mock;
 }
 
+/** Deliver a finished quiz to the extension the way pi does, returning any change to the result. */
+function quizResult(mock: ReturnType<typeof create>, details: unknown, content = "Score: …") {
+	return mock.handlers.get("tool_result")!({
+		type: "tool_result",
+		toolName: "quiz",
+		toolCallId: "call-1",
+		input: {},
+		content: [{ type: "text", text: content }],
+		details,
+		isError: false,
+	}) as { content?: { type: string; text: string }[] } | undefined;
+}
+
 function isoDate(ts: string): string {
 	return ts.slice(0, 10);
 }
@@ -74,16 +87,10 @@ describe("lesson_state — several questions on one node", () => {
 	}
 
 	function finishQuiz(mock: ReturnType<typeof create>, answers: { correct: boolean; idk?: boolean }[]) {
-		mock.handlers.get("tool_execution_end")!({
-			toolName: "quiz",
-			isError: false,
-			result: {
-				details: {
-					questions: answers.map(() => ({ id: "oprf" })),
-					answers: answers.map((a, i) => ({ id: "oprf", questionIndex: i, correct: a.correct, idk: a.idk ?? false })),
-					cancelled: false,
-				},
-			},
+		quizResult(mock, {
+			questions: answers.map(() => ({ id: "oprf" })),
+			answers: answers.map((a, i) => ({ id: "oprf", questionIndex: i, correct: a.correct, idk: a.idk ?? false })),
+			cancelled: false,
 		});
 	}
 
@@ -145,17 +152,10 @@ describe("lesson_state — plan + quiz-driven verification", () => {
 		expect(state.nodes[0].status).toBe("pending");
 
 		// simulate the quiz tool finishing, id == node id → auto-verified
-		const handler = mock.handlers.get("tool_execution_end")!;
-		handler({
-			toolName: "quiz",
-			isError: false,
-			result: {
-				details: {
-					questions: [{ id: "n1" }],
-					answers: [{ id: "n1", correct: true, idk: false }],
-					cancelled: false,
-				},
-			},
+		quizResult(mock, {
+			questions: [{ id: "n1" }],
+			answers: [{ id: "n1", correct: true, idk: false }],
+			cancelled: false,
 		});
 
 		state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
