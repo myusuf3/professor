@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import mdlog from "../extensions/mdlog.ts";
-import { createMockPi, makeCtx, todaysDateString } from "./helpers.ts";
+import { createMockPi, localDateString, makeCtx } from "./helpers.ts";
 
 // pi's own template loader and expander, so the test sees exactly what pi sends.
 const piTemplates = (await import(
@@ -54,10 +54,24 @@ describe("lesson_log — file header date", () => {
 		const body = fs.readFileSync(logPath, "utf8");
 		// header + italic date line, e.g. `# Differential forms\n\n*2026-08-31*\n\n`
 		expect(body).toContain(`# Differential forms`);
-		expect(body).toContain(`*${todaysDateString()}*`);
-		expect(todaysDateString()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+		expect(body).toContain(`*${localDateString()}*`);
+		expect(localDateString()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 
 		expect(result.content[0].text).toContain(logPath);
+	});
+
+	it("stamps the learner's local date, not the UTC one", async () => {
+		const tz = process.env.TZ;
+		process.env.TZ = "America/Toronto";
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(new Date("2026-03-10T02:30:00Z")); // 22:30 on the 9th in Toronto
+		try {
+			const logPath = await linkLog(createLog());
+			expect(logBody(logPath)).toContain("*2026-03-09*");
+		} finally {
+			vi.useRealTimers();
+			process.env.TZ = tz;
+		}
 	});
 
 	it("does not rewrite the header when re-linking an existing file", async () => {

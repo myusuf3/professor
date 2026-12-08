@@ -29,6 +29,12 @@ function extractText(message: { role: string; content: unknown }): string {
 		.join("\n");
 }
 
+/** The calendar date where the learner is, as YYYY-MM-DD. */
+function localDate(d: Date): string {
+	const pad = (n: number) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 /**
  * What the learner saw of an assistant message, or "" for one that errored:
  * pi retries those, so logging the partial text would duplicate the answer.
@@ -112,7 +118,7 @@ export default function mdlog(pi: ExtensionAPI) {
 		const created = !existsSync(resolved);
 		if (created) {
 			const heading = title ?? path.basename(resolved, ".md").replace(/[-_]/g, " ");
-			appendFileSync(resolved, `# ${heading}\n\n*${new Date().toISOString().slice(0, 10)}*\n\n`, "utf8");
+			appendFileSync(resolved, `# ${heading}\n\n*${localDate(new Date())}*\n\n`, "utf8");
 		}
 		logPath = resolved;
 		pi.appendEntry("mdlog-target", { path: resolved });
