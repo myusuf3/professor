@@ -29,18 +29,24 @@ import { Type } from "typebox";
 const BODY_FILE = "diagram.svg";
 const RENDER_TIMEOUT_MS = 60_000;
 
-/** Per-child-process managed source; one artist per process. */
-let workDir: string | null = null;
-
-function ensureWorkDir(): string {
-	if (!workDir) {
-		workDir = fs.mkdtempSync(path.join(os.tmpdir(), "professor-svg-"));
-	}
-	return workDir;
+/** The managed source and its renders, created on first use and removed on dispose. */
+interface Workspace {
+	dir(): string;
+	bodyPath(): string;
+	dispose(): void;
 }
 
-function bodyPath(): string {
-	return path.join(ensureWorkDir(), BODY_FILE);
+function createWorkspace(): Workspace {
+	let dir: string | null = null;
+	const ensureDir = () => (dir ??= fs.mkdtempSync(path.join(os.tmpdir(), "professor-svg-")));
+	return {
+		dir: ensureDir,
+		bodyPath: () => path.join(ensureDir(), BODY_FILE),
+		dispose() {
+			if (dir) fs.rmSync(dir, { recursive: true, force: true });
+			dir = null;
+		},
+	};
 }
 
 interface RunResult {
@@ -48,11 +54,19 @@ interface RunResult {
 	stdout: string;
 	stderr: string;
 	timedOut: boolean;
+	/** The command is not installed. */
+	missing: boolean;
 }
 
-function run(cmd: string, args: string[], timeoutMs: number): Promise<RunResult> {
-	return new Promise((resolve) => {
-		const child = spawn(cmd, args, { cwd: ensureWorkDir() });
+function run(
+	cmd: string,
+	args: string[],
+	cwd: string,
+	timeoutMs: number,
+	signal: AbortSignal | undefined,
+): Promise<RunResult> {
+	return new Promise((resolve, reject) => {
+		const child = spawn(cmd, args, { cwd });
 		let stdout = "";
 		let stderr = "";
 		let timedOut = false;
@@ -60,29 +74,66 @@ function run(cmd: string, args: string[], timeoutMs: number): Promise<RunResult>
 			timedOut = true;
 			child.kill("SIGKILL");
 		}, timeoutMs);
+		const abort = () => {
+			child.kill("SIGKILL");
+			reject(signal?.reason);
+		};
+		signal?.addEventListener("abort", abort, { once: true });
+		const finish = (result: RunResult) => {
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", abort);
+			resolve(result);
+		};
 		child.stdout.on("data", (d) => (stdout += d.toString()));
 		child.stderr.on("data", (d) => (stderr += d.toString()));
-		child.on("error", (err) => {
-			clearTimeout(timer);
-			resolve({ code: null, stdout, stderr: stderr + String(err), timedOut });
+		child.on("error", (err: NodeJS.ErrnoException) => {
+			finish({ code: null, stdout, stderr: stderr + String(err), timedOut, missing: err.code === "ENOENT" });
 		});
 		child.on("close", (code) => {
-			clearTimeout(timer);
-			resolve({ code, stdout, stderr, timedOut });
+			finish({ code, stdout, stderr, timedOut, missing: false });
 		});
 	});
 }
 
 /** rsvg-convert (crisp 2x), falling back to ImageMagick's magick, then IM6 convert. */
-async function renderToPng(svgPath: string, outPath: string): Promise<{ ok: boolean; res: RunResult }> {
-	let res = await run("rsvg-convert", ["-z", "2", svgPath, "-o", outPath], RENDER_TIMEOUT_MS);
-	if (res.code === 0 && fs.existsSync(outPath)) return { ok: true, res };
-	for (const im of ["magick", "convert"]) {
-		const alt = await run(im, ["-density", "192", "-background", "white", svgPath, outPath], RENDER_TIMEOUT_MS);
-		if (alt.code === 0 && fs.existsSync(outPath)) return { ok: true, res: alt };
-		if (alt.code !== null) res = alt;
+const RENDERERS: { name: string; args: (svgPath: string, outPath: string) => string[] }[] = [
+	{ name: "rsvg-convert", args: (svgPath, outPath) => ["-z", "2", svgPath, "-o", outPath] },
+	{ name: "magick", args: (svgPath, outPath) => ["-density", "192", "-background", "white", svgPath, outPath] },
+	{ name: "convert", args: (svgPath, outPath) => ["-density", "192", "-background", "white", svgPath, outPath] },
+];
+
+type RenderFailure = { kind: "no-renderer" } | { kind: "error"; renderer: string; res: RunResult };
+
+async function renderToPng(
+	svgPath: string,
+	outPath: string,
+	signal: AbortSignal | undefined,
+): Promise<{ ok: true } | { ok: false; failure: RenderFailure }> {
+	const cwd = path.dirname(svgPath);
+	let firstError: RenderFailure | undefined;
+	for (const renderer of RENDERERS) {
+		signal?.throwIfAborted();
+		const res = await run(renderer.name, renderer.args(svgPath, outPath), cwd, RENDER_TIMEOUT_MS, signal);
+		if (res.code === 0 && fs.existsSync(outPath)) return { ok: true };
+		// The first renderer that ran gives the precise error; the ImageMagick
+		// fallbacks usually fail on the same input with vaguer messages.
+		if (!res.missing) firstError ??= { kind: "error", renderer: renderer.name, res };
 	}
-	return { ok: false, res };
+	return { ok: false, failure: firstError ?? { kind: "no-renderer" } };
+}
+
+function renderFailureText(failure: RenderFailure): string {
+	if (failure.kind === "no-renderer") {
+		return (
+			"SVG render FAILED: no SVG renderer is installed. render_svg needs rsvg-convert (librsvg) or " +
+			"ImageMagick (magick or convert) on PATH. This says nothing about your SVG, so do not change it: " +
+			"return RESULT: NONE with this as the reason."
+		);
+	}
+	const { renderer, res } = failure;
+	const detail = (res.stderr || res.stdout || "unknown error").split("\n").slice(-30).join("\n");
+	const note = res.timedOut ? "SVG render timed out.\n\n" : "";
+	return `${note}SVG render FAILED (${renderer}) - no image produced. Fix the source with edit_svg and call render_svg again.\n\nError:\n${detail}`;
 }
 
 /**
@@ -119,14 +170,18 @@ function snippetAround(content: string, index: number, contextLines = 3): string
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 
 export default function svgTools(pi: ExtensionAPI) {
+	const workspace = createWorkspace();
+	pi.on("session_shutdown", () => workspace.dispose());
+
 	pi.registerTool({
 		name: "write_svg",
 		label: "Write SVG",
 		description:
 			"Write the FULL SVG source to this session's managed file (your first draft or a complete rewrite). " +
 			"You do NOT name the file — edit_svg and render_svg act on the same one. " +
-			"`source` is a complete `<svg ...>…</svg>` document with a viewBox, readable font sizes, and a white or " +
-			"transparent background. Writing does NOT render — call render_svg when ready. For a small fix, prefer edit_svg.",
+			"`source` is a complete `<svg ...>…</svg>` document with a viewBox, readable font sizes, and an opaque " +
+			"white background rect covering the whole viewBox (never transparent: dark text vanishes on dark pages). " +
+			"Writing does NOT render — call render_svg when ready. For a small fix, prefer edit_svg.",
 		parameters: Type.Object({
 			source: Type.String({ description: "The complete SVG document, from `<svg` to `</svg>`." }),
 		}),
@@ -134,7 +189,7 @@ export default function svgTools(pi: ExtensionAPI) {
 			const source = (params.source ?? "").trim();
 			if (!source) throw new Error("`write_svg` requires a non-empty `source`.");
 			if (!source.includes("<svg")) throw new Error("`write_svg`: source must be a complete <svg>…</svg> document.");
-			fs.writeFileSync(bodyPath(), source, "utf8");
+			fs.writeFileSync(workspace.bodyPath(), source, "utf8");
 			const lines = source.split("\n").length;
 			return {
 				content: [
@@ -160,7 +215,7 @@ export default function svgTools(pi: ExtensionAPI) {
 			new_text: Type.String({ description: "Replacement text for `old_text`." }),
 		}),
 		async execute(_id, params) {
-			const file = bodyPath();
+			const file = workspace.bodyPath();
 			if (!fs.existsSync(file)) throw new Error("edit_svg: no source yet — call write_svg first.");
 			const current = fs.readFileSync(file, "utf8");
 			const { updated, index } = applyEdit(current, String(params.old_text ?? ""), String(params.new_text ?? ""));
@@ -196,22 +251,15 @@ export default function svgTools(pi: ExtensionAPI) {
 				}),
 			),
 		}),
-		async execute(_id, params, _signal, _onUpdate, ctx) {
-			const file = bodyPath();
+		async execute(_id, params, signal, _onUpdate, ctx) {
+			const file = workspace.bodyPath();
 			if (!fs.existsSync(file)) throw new Error("render_svg: no source yet — call write_svg first.");
 
-			const outPath = path.join(ensureWorkDir(), `render-${Date.now()}.png`);
-			const { ok, res } = await renderToPng(file, outPath);
-			if (!ok) {
-				const detail = (res.stderr || res.stdout || "unknown error").split("\n").slice(-30).join("\n");
-				const note = res.timedOut ? "SVG render timed out.\n\n" : "";
+			const outPath = path.join(workspace.dir(), `render-${Date.now()}.png`);
+			const rendered = await renderToPng(file, outPath, signal);
+			if (!rendered.ok) {
 				return {
-					content: [
-						{
-							type: "text" as const,
-							text: `${note}SVG render FAILED — no image produced (tried rsvg-convert, magick, convert). Fix the source with edit_svg and call render_svg again.\n\nError:\n${detail}`,
-						},
-					],
+					content: [{ type: "text" as const, text: renderFailureText(rendered.failure) }],
 					details: { ok: false },
 				};
 			}
@@ -224,7 +272,11 @@ export default function svgTools(pi: ExtensionAPI) {
 				if (!target.endsWith(".svg")) {
 					throw new Error(`render_svg: save_as must be a .svg path, got '${target}'`);
 				}
-				const dest = path.isAbsolute(target) ? target : path.join(ctx.cwd, target);
+				const dest = path.resolve(ctx.cwd, target);
+				const relative = path.relative(ctx.cwd, dest);
+				if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+					throw new Error(`render_svg: save_as must be inside the working directory (${ctx.cwd}), got '${target}'`);
+				}
 				fs.mkdirSync(path.dirname(dest), { recursive: true });
 				fs.copyFileSync(file, dest);
 				content.push({

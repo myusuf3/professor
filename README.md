@@ -31,6 +31,14 @@ Try without installing:
 pi -e /path/to/professor
 ```
 
+### Requirements
+
+Diagrams need an SVG renderer on `PATH`: `rsvg-convert` (librsvg,
+e.g. `brew install librsvg` or `apt install librsvg2-bin`) or ImageMagick
+(`magick` or `convert`). Without one, the svg-artist reports that it cannot
+render instead of drawing blind. It also needs a model that accepts images,
+since it has to look at every render.
+
 ## Use
 
 ```
@@ -64,7 +72,7 @@ where the last one stopped:
 | `extensions/lesson-state.ts` | `lesson_state` tool + `/lessons` and `/gap` commands — durable progress: plan DAG, per-node verification, and learner-flagged gaps in `lessons/<topic>/state.json`, auto-updated from quiz results (question id = node id; several questions may share a node, which is verified once all of them are correct and reopened by any miss). What `/lesson` reads. |
 | `extensions/delegate.ts` | `delegate` tool — runs subagents as isolated child `pi` processes (parallel-capable). |
 | `agents/researcher.md` | Adversarial fact-checker for claims in the lesson plan. |
-| `agents/svg-artist.md` | Draws instructional SVGs with a dedicated authoring loop (`write_svg`/`edit_svg`/`render_svg` in `lib/visual-tools/`): every render comes back as an inline PNG the agent must look at, and publishing ships the SVG source. Returns `RESULT: NONE` rather than a wrong picture. |
+| `agents/svg-artist.md` | Draws instructional SVGs with a dedicated authoring loop (`write_svg`/`edit_svg`/`render_svg` in `lib/visual-tools/`): every render comes back as an inline PNG the agent must look at, and publishing ships the SVG source. Returns `RESULT: NONE` rather than a wrong picture. Needs an SVG renderer and an image-capable model (see Requirements). |
 | `skills/teach/SKILL.md` | The pedagogy: the probe → plan → teach protocol itself. Edit this to install your own learning philosophy. |
 | `prompts/teach.md` | `/teach <topic>` entry point. |
 | `prompts/lesson.md` | `/lesson [topic]` — continue an in-progress lesson in a fresh session (pi keeps bare `/resume` for its session picker). |
