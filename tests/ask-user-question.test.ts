@@ -150,3 +150,78 @@ describe("ask_user_question — outside lessons", () => {
 		expect(modelFacing).not.toMatch(/learner|lesson/i);
 	});
 });
+
+describe("ask_user_question — in pi's RPC mode, where only plain dialogs exist", () => {
+	function rpc(replies: { select?: (title: string, options: string[]) => string | undefined; input?: string }) {
+		const asked: { select: { title: string; options: string[] }[]; input: string[] } = { select: [], input: [] };
+		const ctx = {
+			mode: "rpc",
+			hasUI: true,
+			ui: {
+				custom: async () => undefined,
+				select: async (title: string, options: string[]) => {
+					asked.select.push({ title, options });
+					return replies.select?.(title, options);
+				},
+				input: async (title: string) => {
+					asked.input.push(title);
+					return replies.input;
+				},
+				editor: async () => undefined,
+			},
+		};
+		return { ctx, asked };
+	}
+
+	async function askIn(ctx: unknown, params: Record<string, unknown>) {
+		return askTool().execute("call", params, undefined, undefined, ctx as never);
+	}
+
+	it("asks a single-select question as a plain select", async () => {
+		const { ctx, asked } = rpc({ select: (_title, options) => options[1] });
+
+		const result = await askIn(ctx, { question: "What is your goal?", options: goalOptions });
+
+		expect(result.content[0].text).toBe("User selected: 2. Understand the concept");
+		expect(asked.select[0]).toEqual({
+			title: "What is your goal?",
+			options: ["Read the code (Recommended)", "Understand the concept", "Both", "Other"],
+		});
+	});
+
+	it("takes a custom answer through Other", async () => {
+		const { ctx } = rpc({ select: () => "Other", input: "build my own" });
+
+		const result = await askIn(ctx, { question: "What is your goal?", options: goalOptions });
+
+		expect(result.content[0].text).toBe("User selected: Other: build my own");
+	});
+
+	it("reports a dismissed select as cancelled", async () => {
+		const { ctx } = rpc({ select: () => undefined });
+
+		const result = await askIn(ctx, { question: "What is your goal?", options: goalOptions });
+
+		expect(result.content[0].text).toBe("User cancelled the question");
+	});
+
+	it("rejects an aborted call, as the terminal dialogs do", async () => {
+		const { ctx } = rpc({ select: () => undefined });
+		const controller = new AbortController();
+		controller.abort();
+
+		await expect(
+			askTool().execute("call", { question: "What is your goal?", options: goalOptions }, controller.signal, undefined, ctx as never),
+		).rejects.toThrow(/abort/i);
+	});
+
+	it("says multi-select is unavailable instead of claiming the user cancelled", async () => {
+		const { ctx, asked } = rpc({});
+
+		const result = await askIn(ctx, { question: "Which apply?", options: goalOptions, multiSelect: true });
+
+		expect(result.details).toMatchObject({ status: "unavailable" });
+		expect(result.content[0].text).not.toMatch(/cancelled/i);
+		expect(asked.select).toEqual([]);
+	});
+});

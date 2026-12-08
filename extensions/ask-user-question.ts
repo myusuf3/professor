@@ -10,7 +10,7 @@
  * pi fork and shared UI lock.
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	Editor,
 	type EditorTheme,
@@ -174,6 +174,43 @@ function buildResult(question: string, context: string | undefined, mode: AskMod
 		content: [{ type: "text" as const, text }],
 		details: buildDetails("answered", question, mode, answers, context),
 	};
+}
+
+/**
+ * pi's RPC mode offers no custom TUI, only plain dialogs: a select covers a
+ * single-select question, and nothing covers multi-select.
+ */
+async function askWithPlainDialogs(
+	ctx: ExtensionContext,
+	signal: AbortSignal | undefined,
+	question: string,
+	context: string | undefined,
+	mode: AskMode,
+	options: AskOption[],
+) {
+	if (mode === "multi-select") {
+		return unavailableResult(
+			question,
+			mode,
+			"Multi-select needs pi's interactive terminal; ask a single-select or free-text question instead",
+			context,
+		);
+	}
+	const otherLabel = getOtherLabel(options);
+	const title = context ? `${question}\n\n${context}` : question;
+	const picked = await ctx.ui.select(title, [...options.map((o) => o.label), otherLabel], { signal });
+	signal?.throwIfAborted();
+	if (picked === undefined) return cancelledResult(question, mode, context);
+	if (picked === otherLabel) {
+		const custom = (await ctx.ui.input(question, undefined, { signal }))?.trim();
+		signal?.throwIfAborted();
+		if (custom === undefined) return cancelledResult(question, mode, context);
+		return buildResult(question, context, mode, [{ type: "other", label: custom, value: custom }]);
+	}
+	const index = options.findIndex((o) => o.label === picked);
+	return buildResult(question, context, mode, [
+		{ type: "option", label: picked, value: options[index].value, index: index + 1 },
+	]);
 }
 
 async function askSingleChoice(
@@ -538,6 +575,10 @@ export default function askUserQuestion(pi: ExtensionAPI) {
 
 			if (!ctx.hasUI) {
 				return unavailableResult(params.question, mode, "ask_user_question requires interactive mode", context);
+			}
+
+			if (ctx.mode !== "tui" && mode !== "text") {
+				return withUiLock(() => askWithPlainDialogs(ctx, signal, params.question, context, mode, options));
 			}
 
 			return withUiLock(async () => {
