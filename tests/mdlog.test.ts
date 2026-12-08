@@ -210,3 +210,19 @@ describe("lesson_log — what counts as the learner's words", () => {
 		expect(logBody(logPath)).toContain("> /lesson\n");
 	});
 });
+
+describe("lesson_log — /log off", () => {
+	it("stays off after the session reloads", async () => {
+		const mock = createLog();
+		const logPath = await linkLog(mock);
+		await (mock.commands.get("log")!.handler as (args: string, ctx: unknown) => Promise<void>)("off", makeCtx(dir));
+		const history = mock.entries.map((e) => ({ type: "custom", customType: e.type, data: e.data }));
+		const before = logBody(logPath);
+
+		const reloaded = createLog();
+		reloaded.handlers.get("session_start")!({}, { ...makeCtx(dir), sessionManager: { getBranch: () => history } });
+		reloaded.handlers.get("message_end")!({ message: { role: "user", content: [{ type: "text", text: "hello" }] } });
+
+		expect(logBody(logPath)).toBe(before);
+	});
+});

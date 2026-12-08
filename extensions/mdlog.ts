@@ -168,10 +168,10 @@ export default function mdlog(pi: ExtensionAPI) {
 		for (const entry of ctx.sessionManager.getBranch() as {
 			type: string;
 			customType?: string;
-			data?: { path?: string };
+			data?: { path?: string | null };
 		}[]) {
-			if (entry.type === "custom" && entry.customType === "mdlog-target" && entry.data?.path) {
-				logPath = entry.data.path;
+			if (entry.type === "custom" && entry.customType === "mdlog-target" && entry.data !== undefined) {
+				logPath = entry.data.path ?? null;
 			}
 		}
 	}
