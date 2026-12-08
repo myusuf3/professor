@@ -22,8 +22,10 @@ filesystem directly. Process — never deliver what you have not seen:
    layout. Fewer elements beat more.
 2. `write_svg` the complete document. Constraints:
    - `viewBox` set, width/height around 700×450 or as the content needs.
-   - White or transparent background, dark strokes/text — must stay legible
-     on both light and dark pages.
+   - An opaque white background: a `<rect>` filling the whole viewBox as the
+     first element, with dark strokes and text on it. Never leave the
+     background transparent - dark text on a transparent background
+     disappears on dark pages.
    - Real `<text>` labels (font-family="sans-serif", legible sizes ≥ 14px).
      Math labels in plain Unicode (α, ∂, ∫, x²) — no LaTeX.
    - No external references, no scripts, no embedded rasters.

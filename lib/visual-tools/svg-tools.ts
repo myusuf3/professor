@@ -179,8 +179,9 @@ export default function svgTools(pi: ExtensionAPI) {
 		description:
 			"Write the FULL SVG source to this session's managed file (your first draft or a complete rewrite). " +
 			"You do NOT name the file — edit_svg and render_svg act on the same one. " +
-			"`source` is a complete `<svg ...>…</svg>` document with a viewBox, readable font sizes, and a white or " +
-			"transparent background. Writing does NOT render — call render_svg when ready. For a small fix, prefer edit_svg.",
+			"`source` is a complete `<svg ...>…</svg>` document with a viewBox, readable font sizes, and an opaque " +
+			"white background rect covering the whole viewBox (never transparent: dark text vanishes on dark pages). " +
+			"Writing does NOT render — call render_svg when ready. For a small fix, prefer edit_svg.",
 		parameters: Type.Object({
 			source: Type.String({ description: "The complete SVG document, from `<svg` to `</svg>`." }),
 		}),
