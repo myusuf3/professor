@@ -131,6 +131,34 @@ describe("render_svg", () => {
 	});
 });
 
+describe("save_as", () => {
+	it("refuses a path that climbs out of the working directory", async () => {
+		const { call } = setup();
+		fakeRenderer("rsvg-convert", rsvgWritesPng);
+		await call("write_svg", { source: SVG });
+		await expect(call("render_svg", { save_as: "../escaped/fig.svg" })).rejects.toThrow(/inside the working directory/);
+		expect(fs.existsSync(path.join(dir, "escaped"))).toBe(false);
+	});
+
+	it("refuses an absolute path outside the working directory", async () => {
+		const { call } = setup();
+		fakeRenderer("rsvg-convert", rsvgWritesPng);
+		await call("write_svg", { source: SVG });
+		const outside = path.join(dir, "elsewhere", "fig.svg");
+		await expect(call("render_svg", { save_as: outside })).rejects.toThrow(/inside the working directory/);
+		expect(fs.existsSync(outside)).toBe(false);
+	});
+
+	it("accepts an absolute path inside the working directory", async () => {
+		const { call, cwd } = setup();
+		fakeRenderer("rsvg-convert", rsvgWritesPng);
+		await call("write_svg", { source: SVG });
+		const inside = path.join(cwd, "lessons", "fig.svg");
+		await call("render_svg", { save_as: inside });
+		expect(fs.readFileSync(inside, "utf8")).toBe(SVG);
+	});
+});
+
 describe("render_svg errors", () => {
 	it("says no renderer is installed instead of blaming the SVG", async () => {
 		const { call } = setup();

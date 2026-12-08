@@ -271,7 +271,11 @@ export default function svgTools(pi: ExtensionAPI) {
 				if (!target.endsWith(".svg")) {
 					throw new Error(`render_svg: save_as must be a .svg path, got '${target}'`);
 				}
-				const dest = path.isAbsolute(target) ? target : path.join(ctx.cwd, target);
+				const dest = path.resolve(ctx.cwd, target);
+				const relative = path.relative(ctx.cwd, dest);
+				if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+					throw new Error(`render_svg: save_as must be inside the working directory (${ctx.cwd}), got '${target}'`);
+				}
 				fs.mkdirSync(path.dirname(dest), { recursive: true });
 				fs.copyFileSync(file, dest);
 				content.push({
