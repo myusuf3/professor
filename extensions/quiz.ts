@@ -22,7 +22,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { customUntilAborted } from "../lib/abortable-dialog.ts";
-import { convertDollarSegments } from "../lib/math-unicode.ts";
+import { renderInlineMath } from "../lib/inline-math.ts";
 import { type QuizAnswer, type QuizQuestion, type QuizResult, questionForAnswer } from "../lib/quiz-result.ts";
 import { withUiLock } from "../lib/ui-lock.ts";
 
@@ -389,7 +389,7 @@ export default function quiz(pi: ExtensionAPI) {
 						lines.push("");
 						for (const a of graded.answers) {
 							const qq = questionForAnswer(graded, a)!;
-							const opt = (i: number) => convertDollarSegments(qq.options[i - 1]);
+							const opt = (i: number) => renderInlineMath(qq.options[i - 1]);
 							const correctLabel = qq.correctIndices.map((c) => `${c}. ${opt(c)}`).join(", ");
 							const selLabel = a.selectedIndices.map((s) => `${s}. ${opt(s)}`).join(", ");
 							if (a.idk) {
@@ -409,7 +409,7 @@ export default function quiz(pi: ExtensionAPI) {
 								);
 							}
 							if (qq.explanation) {
-								addWrappedWithPrefix("    ", theme.fg("dim", convertDollarSegments(qq.explanation)));
+								addWrappedWithPrefix("    ", theme.fg("dim", renderInlineMath(qq.explanation)));
 							}
 						}
 						lines.push("");
@@ -454,7 +454,7 @@ export default function quiz(pi: ExtensionAPI) {
 								sel[0] === IDK
 									? "I don't know"
 									: sel
-											.map((s) => `${s}. ${convertDollarSegments(question.options[s - 1])}`)
+											.map((s) => `${s}. ${renderInlineMath(question.options[s - 1])}`)
 											.join(", ");
 							const noteMark = notes.has(i) ? theme.fg("dim", " ✎") : "";
 							addWrappedWithPrefix(
@@ -473,9 +473,9 @@ export default function quiz(pi: ExtensionAPI) {
 							addWrappedWithPrefix(" ", theme.fg("warning", `Unanswered: ${missing}`));
 						}
 					} else if (q) {
-						addWrappedWithPrefix(" ", theme.fg("text", theme.bold(convertDollarSegments(q.prompt))));
+						addWrappedWithPrefix(" ", theme.fg("text", theme.bold(renderInlineMath(q.prompt))));
 						lines.push("");
-						const displayOptions = [...q.options.map(convertDollarSegments), "I don't know"];
+						const displayOptions = [...q.options.map(renderInlineMath), "I don't know"];
 						for (let i = 0; i < displayOptions.length; i++) {
 							const selected = i === optionIndex;
 							const isIdkOption = i === displayOptions.length - 1;
@@ -580,7 +580,7 @@ export default function quiz(pi: ExtensionAPI) {
 			if (details.cancelled) return new Text(theme.fg("warning", "Cancelled"), 0, 0);
 			const lines = details.answers.map((a) => {
 				const q = questionForAnswer(details, a)!;
-				const opt = (i: number) => convertDollarSegments(q.options[i - 1]);
+				const opt = (i: number) => renderInlineMath(q.options[i - 1]);
 				const sel = a.selectedIndices.map((s) => `${s}. ${opt(s)}`).join(", ");
 				const corr = q.correctIndices.map((c) => `${c}. ${opt(c)}`).join(", ");
 				if (a.idk) return `${theme.fg("warning", "? ")}${q.label}: I don't know`;

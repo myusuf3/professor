@@ -298,3 +298,39 @@ describe("quiz — rendering a call while its arguments stream in", () => {
 		expect(renderCall({})).toContain("quiz 0 questions");
 	});
 });
+
+describe("quiz — math in questions", () => {
+	it("renders LaTeX the way pi renders it in the conversation", async () => {
+		const { ui } = await start([
+			question({
+				id: "m",
+				prompt: "Is $\\texttt{verify}(p, R) \\in \\{\\text{yes}, \\text{no}\\}$ total?",
+				options: ["$x^2$", "$\\{x \\mid x > 0\\}$", "$\\mathbf{v}$", "none"],
+				correctAnswer: "$x^2$",
+			}),
+		]);
+
+		const screen = ui.screen(100);
+		expect(screen).toContain("Is verify(p, R) ∈ {yes, no} total?");
+		expect(screen).toContain("x²");
+		expect(screen).toContain("{x ∣ x > 0}");
+		expect(screen).not.toContain("\\mathbf");
+	});
+
+	it("leaves prices, shell variables and escaped dollars alone", async () => {
+		const { ui } = await start([
+			question({
+				id: "m",
+				prompt: "A plan costs $5 per month and $10 per year.",
+				options: ["Set $HOME and $PATH", "Pay \\$5 or \\$6", "Between $5 and $10 per seat", "none"],
+				correctAnswer: "none",
+			}),
+		]);
+
+		const screen = ui.screen(100);
+		expect(screen).toContain("A plan costs $5 per month and $10 per year.");
+		expect(screen).toContain("Set $HOME and $PATH");
+		expect(screen).toContain("Pay $5 or $6");
+		expect(screen).toContain("Between $5 and $10 per seat");
+	});
+});
