@@ -5,6 +5,26 @@ import * as path from "node:path";
 import mdlog from "../extensions/mdlog.ts";
 import { createMockPi, makeCtx, todaysDateString } from "./helpers.ts";
 
+// pi's own template loader and expander, so the test sees exactly what pi sends.
+const piTemplates = (await import(
+	new URL("../node_modules/@earendil-works/pi-coding-agent/dist/core/prompt-templates.js", import.meta.url).href
+)) as {
+	loadPromptTemplates(options: { cwd: string; agentDir: string; promptPaths: string[]; includeDefaults: boolean }): { templates: unknown[] };
+	expandPromptTemplate(text: string, templates: unknown[]): string;
+};
+
+function expandProfessorCommand(command: string): string {
+	const { templates } = piTemplates.loadPromptTemplates({
+		cwd: dir,
+		agentDir: path.join(dir, "no-agent-dir"),
+		promptPaths: [new URL("../prompts", import.meta.url).pathname],
+		includeDefaults: false,
+	});
+	const expanded = piTemplates.expandPromptTemplate(command, templates);
+	expect(expanded, `${command} expands`).not.toBe(command);
+	return expanded;
+}
+
 let dir: string;
 let lessonLog: ReturnType<typeof mdlog>;
 
@@ -174,5 +194,19 @@ describe("lesson_log — what counts as the learner's words", () => {
 		const body = logBody(logPath);
 		expect(body).toContain("> explain OPAQUE");
 		expect(body).not.toContain("Phase 0");
+	});
+
+	it.each(["/teach OPAQUE key exchange", "/lesson opaque"])("logs %s as typed, not the template it expands to", async (command) => {
+		const logPath = await linkLog(createLog(), [message("user", expandProfessorCommand(command))]);
+
+		const body = logBody(logPath);
+		expect(body).toContain(`> ${command}`);
+		expect(body).not.toContain("SKILL.md");
+	});
+
+	it("logs a bare template command without arguments", async () => {
+		const logPath = await linkLog(createLog(), [message("user", expandProfessorCommand("/lesson"))]);
+
+		expect(logBody(logPath)).toContain("> /lesson\n");
 	});
 });

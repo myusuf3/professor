@@ -10,9 +10,10 @@
  * tells it to); the user can inspect or override with /log.
  */
 
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { fileURLToPath } from "node:url";
+import { type ExtensionAPI, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { transformMathInMarkdown } from "../lib/math-unicode.ts";
@@ -26,6 +27,38 @@ function extractText(message: { role: string; content: unknown }): string {
 		.filter((b): b is { type: "text"; text: string } => b?.type === "text" && typeof b.text === "string")
 		.map((b) => b.text)
 		.join("\n");
+}
+
+/** A professor prompt template, split around its `$@` argument placeholder. */
+interface TemplateShape {
+	name: string;
+	before: string;
+	after: string;
+}
+
+function loadTemplateShapes(dir: string): TemplateShape[] {
+	let files: string[];
+	try {
+		files = readdirSync(dir).filter((f) => f.endsWith(".md"));
+	} catch {
+		return [];
+	}
+	return files.flatMap((f) => {
+		const parts = parseFrontmatter(readFileSync(path.join(dir, f), "utf8")).body.split("$@");
+		if (parts.length !== 2) return [];
+		return [{ name: f.slice(0, -".md".length), before: parts[0].trim(), after: parts[1].trim() }];
+	});
+}
+
+/** The command the learner typed, when `text` is pi's expansion of one of the templates. */
+function typedCommand(text: string, templates: TemplateShape[]): string | undefined {
+	for (const t of templates) {
+		if (text.length < t.before.length + t.after.length) continue;
+		if (!text.startsWith(t.before) || !text.endsWith(t.after)) continue;
+		const args = text.slice(t.before.length, text.length - t.after.length).trim();
+		return args ? `/${t.name} ${args}` : `/${t.name}`;
+	}
+	return undefined;
 }
 
 function formatQuizMarkdown(details: QuizResult): string {
@@ -51,6 +84,7 @@ function formatQuizMarkdown(details: QuizResult): string {
 
 export default function mdlog(pi: ExtensionAPI) {
 	let logPath: string | null = null;
+	const templates = loadTemplateShapes(fileURLToPath(new URL("../prompts", import.meta.url)));
 
 	function append(section: string) {
 		if (!logPath) return;
@@ -82,6 +116,8 @@ export default function mdlog(pi: ExtensionAPI) {
 			.replace(/<(skill|system-reminder|command-name|command-args)(\s[^>]*)?>[\s\S]*?<\/\1>/g, "")
 			.trim();
 		if (!text || text.startsWith("Task:")) return null;
+		const typed = typedCommand(text, templates);
+		if (typed) return `> ${typed}`;
 		return text.split("\n").map((l) => `> ${l}`).join("\n");
 	}
 
